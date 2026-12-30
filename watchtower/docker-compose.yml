@@ -1,24 +1,28 @@
 services:
   TG-Antiharassment-Bot:
-    container_name: TG-Antiharassment-Bot
-    image: weijiaqaq/tg-antiharassment-bot:latest
-    restart: unless-stopped
-    env_file:
-     - .env
-    volumes:
-     - ./data:/app/data
-     
+    labels:
+      com.centurylinklabs.watchtower.enable: "true"
+      com.centurylinklabs.watchtower.scope: tg-antiharassment-bot
+
   watchtower:
-    image: containrrr/watchtower
-    container_name: watchtower
+    image: ghcr.io/nicholas-fedor/watchtower:1.27.0@sha256:76381e88c66cfd3b79ea0878b4728f47400273d07d001a0eba39d74c126fa4d0
+    profiles: [autoupdate]
     restart: unless-stopped
+    labels:
+      com.centurylinklabs.watchtower.scope: tg-antiharassment-bot
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-    env_file:
-      - .env
-    command: --cleanup --interval 3600 TG-Antiharassment-Bot 
+    command:
+      - --scope
+      - tg-antiharassment-bot
+      - --label-enable
+      - --monitor-image-names
+      - '^ghcr\.io/5anghe/tg-antiharassment-bot:latest$'
+      - --interval
+      - "3600"
+      - TG-Antiharassment-Bot
     logging:
-      driver: "json-file"
+      driver: json-file
       options:
         max-size: "5m"
         max-file: "2"

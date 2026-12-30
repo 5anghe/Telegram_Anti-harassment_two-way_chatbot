@@ -4,63 +4,68 @@
 
 机器人支持文字、图片、视频、语音、文件和相册等消息。它会保存两侧的消息对应关系，尽量保留引用回复，并同步 Telegram 允许编辑的内容。
 
-[快速部署](#快速部署) · [管理面板](#管理面板) · [话题管理](#话题管理) · [接入 Turnstile](#接入-turnstile) · [接入 AI](#接入-ai) · [命令速查](#命令速查) · [更新与备份](#更新与备份) · [致谢](#致谢)
+[快速部署](#快速部署) · [其他部署方式](#其他部署方式) · [更新与备份](#更新与备份) · [接入 Turnstile](#接入-turnstile) · [接入 AI](#接入-ai) · [管理面板](#管理面板) · [话题管理](#话题管理) · [命令速查](#命令速查) · [常见问题](#常见问题) · [致谢](#致谢)
 
 ## 快速部署
 
-下面用 Docker Compose 和本地题库跑通首次对话。机器人通过长轮询接收 Telegram 消息，这种配置只需要服务器能访问 Telegram Bot API，无需域名、入站公网端口或 AI 密钥。
+推荐使用 GHCR 预构建镜像，支持 Linux amd64 和 arm64。在 Linux 安装 Docker、Docker Compose v2 和 curl，即可用两个配置文件部署。机器人通过长轮询收消息。本地题库模式只需访问 Telegram Bot API，无需域名、公网入站端口或 AI 密钥。同一个 Bot Token 只能运行一个长轮询实例。
+
+> 如果 GHCR 提示 `denied` 或 `403`，请先检查[镜像可见性](docs/deployment.md#ghcr-发布)。也可以直接用[源码 Compose](docs/deployment.md#源码-compose)构建，无需登录 GHCR。
 
 ### 1. 准备机器人和管理群
 
-1. 在 [@BotFather](https://t.me/BotFather) 发送 `/newbot` 创建机器人，保存 Bot Token。
-2. 新建一个私密超级群，开启「话题」。把机器人设为群管理员，授予管理话题和发送消息的权限。建议同时授予删除消息权限，方便在消息映射写入失败后撤回未配对的转发副本。
-3. 准备管理群的数字 ID 和管理员个人的数字 ID。暂时不知道 ID 时，可以按下一步说明先启动一次。
+1. 在 [@BotFather](https://t.me/BotFather) 发送 `/newbot` 创建机器人，存好 Bot Token。
+2. 新建私密超级群并开启「话题」。把机器人设为管理员，授予管理话题和发送消息的权限。可授予删除消息权限，方便撤回消息映射保存失败的转发副本。
+3. 准备管理群和管理员个人的数字 ID。暂时不知道 ID 时，可先按下面的说明启动。
 
-群成员能看到用户发来的消息，以及用户信息卡中的姓名、Telegram ID 和用户名。请只邀请可信成员。管理员在用户话题里直接发出的普通消息会传给用户，内部讨论请另开话题。
+管理群成员能看到用户来信和用户信息卡。请只邀请可信成员。管理员在主话题发送的普通消息会传给用户，内部讨论请另开话题。
 
-### 2. 配置并启动
+### 2. 下载配置并启动
 
-安装 Git、Docker 和 Docker Compose v2，然后在服务器执行以下命令。
+在新目录执行以下命令。已有机器人请先查看[迁移](docs/deployment.md#迁移)，沿用正确的数据库。
 
 ```bash
-git clone https://github.com/5anghe/Telegram_Anti-harassment_two-way_chatbot.git
-cd Telegram_Anti-harassment_two-way_chatbot
-cp -n .env.example .env
-chmod 600 .env
+mkdir -p telegram-chatbot/data
+cd telegram-chatbot
+umask 077
+base=https://raw.githubusercontent.com/5anghe/Telegram_Anti-harassment_two-way_chatbot/main
+curl -fsSL "$base/docker-compose.yml" -o docker-compose.yml &&
+curl -fsSL "$base/.env.example" -o .env.example &&
+cp -n .env.example .env && chmod 600 .env
+nano .env
 ```
 
-编辑 `.env`，将下面的示例值换成自己的信息。使用本地题库时，清空示例中的 AI 密钥和 Turnstile 地址，明确关闭 AI 内容审查。其他选项可以保留示例值。
+在 `.env` 填写以下三项，示例的其他默认值可用于本地题库。文件内的 Token 与密钥只保存在服务器上。
 
 ```dotenv
 BOT_TOKEN=替换为机器人的令牌
 FORUM_GROUP_ID=-1001234567890
 ADMIN_IDS=123456789,987654321
-
-VERIFICATION_ENABLED=true
-AUTO_UNBLOCK_ENABLED=true
-ENABLE_AI_FILTER=false
-GEMINI_API_KEY=
-OPENAI_API_KEY=
-TURNSTILE_WEBAPP_URL=
-TURNSTILE_SITE_KEY=
-TURNSTILE_SECRET_KEY=
 ```
 
 ```bash
-docker compose up -d --build
+docker compose pull && docker compose up -d
 docker compose ps
 ```
 
-**如何获取 ID**　如果还不知道 ID，先把 `FORUM_GROUP_ID=` 和 `ADMIN_IDS=` 留空，填好 `BOT_TOKEN` 后启动。在管理群里发送 `/getid` 获取群 ID 和发信人的 ID。其他管理员也可以私聊机器人发送 `/getid`。将群 ID 连同负号写回 `.env`，多个管理员 ID 用英文逗号分隔，再执行 `docker compose up -d --force-recreate`。
+**获取 ID**　暂时不知道数字 ID 时，填好 Bot Token，将 `FORUM_GROUP_ID` 和 `ADMIN_IDS` 留空启动。在管理群发送 `/getid` 获取群 ID 和发信人的 ID。其他管理员可私聊机器人获取自己的 ID。填回 `.env`，保留群 ID 的负号，用英文逗号分隔个人 ID，然后执行 `docker compose up -d --force-recreate`。
 
 ### 3. 启用本地题库并试发消息
 
-> **新数据库默认只启用 Turnstile。** 没有配置 Turnstile 时，请先在面板开启本地题库，否则新用户会收到「验证服务暂不可用」。
+> 新数据库默认只启用 Turnstile。尚未配置 Turnstile 时，请先在面板启用本地题库。
 
-1. 管理员私聊机器人发送 `/panel`，进入「人机验证管理」。先开启「本地题库」，再关闭「Turnstile」，确认「验证顺序」中显示本地题库。
-2. 用另一个未验证的账号私聊机器人。`/start` 会显示欢迎语，再发一条普通消息才会触发验证。
-3. 答对后，检查管理群中是否出现该用户的话题、用户信息卡和刚才的消息。首次验证前暂存的消息会继续处理，无需重复发送。
-4. 管理员用自己的账号在该话题里回复，确认用户收到机器人发来的消息。不要以匿名管理员或频道身份发送，机器人需要识别个人 ID。
+1. 管理员私聊机器人发送 `/panel`，进入「人机验证管理」，开启「本地题库」并关闭「Turnstile」。
+2. 用未验证账号私聊机器人。`/start` 会显示欢迎语，发一条普通消息即可触发验证。
+3. 答对后检查管理群是否收到用户信息卡及原消息。管理员用个人账号在主话题回复，确认用户收到了消息。
+
+## 其他部署方式
+
+- [GHCR 镜像 Compose](#快速部署)适合常规部署，只需配置文件。
+- [docker run](docs/deployment.md#docker-run)适合直接管理单个容器。
+- [源码 Compose](docs/deployment.md#源码-compose)适合本地修改代码后构建。
+- [Python venv](docs/deployment.md#python-venv)可在 Linux 手动运行。
+- [1Panel](docs/deployment.md#1panel)可通过容器编排管理相同的 GHCR 镜像。
+- [可选 Watchtower](watchtower/README.md)跟踪公开的 `latest`，需要显式启用。
 
 ## 管理面板
 
@@ -121,7 +126,7 @@ TURNSTILE_SECRET_KEY=替换为服务端密钥
 TURNSTILE_BIND_PORT=8080
 ```
 
-3. 执行 `docker compose up -d --force-recreate`。仓库里的 Compose 将容器内的 `8080` 映射到宿主机 `127.0.0.1:8080`。如果端口已占用，修改 `TURNSTILE_BIND_PORT` 并同步修改下面的代理端口。
+3. 按[部署方式重载配置](docs/deployment.md#修改配置后重载)。Compose 中 `TURNSTILE_BIND_PORT` 设置宿主机回环端口，容器内固定使用 `8080`。用 `docker run` 时改对应的 `-p` 端口。用 venv 时该变量直接设置进程监听端口。同步修改下方代理端口。
 4. 在该域名现有的 Nginx 或 OpenResty HTTPS `server` 块中加入以下规则。示例假定代理能直接访问宿主机回环地址。使用独立容器网络时，请改用代理可达的机器人服务地址。
 
 ```nginx
@@ -142,11 +147,11 @@ location = /verify/app.js {
 
 ## 接入 AI
 
-在 `.env` 配置要使用的提供商。使用 Gemini 时填写 `GEMINI_API_KEY`，使用 OpenAI 时填写 `OPENAI_API_KEY`。需要自定义接口地址时，分别设置 `GEMINI_BASE_URL` 或 `OPENAI_BASE_URL`。修改后执行 `docker compose up -d --force-recreate`，再进入「AI 模型设置」选择提供商和可用模型。新数据库默认选择 Gemini。
+在 `.env` 配置要使用的提供商。使用 Gemini 时填写 `GEMINI_API_KEY`，使用 OpenAI 时填写 `OPENAI_API_KEY`。需要自定义接口地址时，分别设置 `GEMINI_BASE_URL` 或 `OPENAI_BASE_URL`。修改后按[部署方式重载配置](docs/deployment.md#修改配置后重载)，再进入「AI 模型设置」选择提供商和可用模型。新数据库默认选择 Gemini。
 
 三项功能可以独立开关。
 
-- **内容审查** 检查文字、媒体说明、照片和静态贴纸。`.env.example` 默认开启审查，快速部署示例将其关闭。未配置所选提供商的密钥时，消息会跳过 AI 判定。
+- **内容审查** 检查文字、媒体说明、照片和静态贴纸。`.env.example` 为快速部署预设关闭审查。未配置所选提供商的密钥时，消息会跳过 AI 判定。
 - **AI 出题** 在「人机验证管理」中启用。生成题目失败时，机器人会尝试顺序中下一种已启用的方式。
 - **自动回复** 默认关闭。先在「自动回复管理」添加知识条目，再开启自动回复。收到文字消息后，机器人先转给管理员，再根据知识库尝试回答，回复会同步到管理群话题。
 
@@ -185,51 +190,27 @@ location = /verify/app.js {
 
 ## 更新与备份
 
-| 修改内容 | 何时生效 |
-| --- | --- |
-| 在 `/panel` 中保存设置 | 后续消息或验证使用新设置，无需重启。设置保存在 SQLite 中，重启后保留 |
-| 修改 `.env` 中的 Token、管理员、群 ID、密钥或端口 | 执行 `docker compose up -d --force-recreate` 让容器读取新环境。单独执行 `docker compose restart` 不会更新环境 |
-| 修改 Python 代码、依赖或验证网页 | 执行 `docker compose up -d --build` 重新构建并启动 |
+升级前请[备份 SQLite 和 .env](docs/deployment.md#备份与回滚)，并记录当前镜像 SHA 标签或源码提交。回到原部署目录，选用与安装方式对应的更新命令。
 
-`.env` 中的 `VERIFICATION_ENABLED`、`AUTO_UNBLOCK_ENABLED`、`VERIFICATION_TIMEOUT` 和 `MAX_VERIFICATION_ATTEMPTS` 提供验证策略的初始值。保存验证策略后以数据库为准。消息上限和 AI 审查开关也优先使用面板中已设置的值。
-
-默认数据库为 `./data/bot.db`，Compose 将整个 `./data` 挂载到容器的 `/app/data`。升级前请妥善备份 `.env` 和数据库。下面的命令适用于使用仓库默认 Compose 和数据库路径、宿主机已安装 `sqlite3` 的部署。备份放在项目目录外，避免打进镜像。
+**GHCR 镜像 Compose**
 
 ```bash
-backup_dir=$(mktemp -d ../telegram-bot-backup.XXXXXXXX) &&
-cp .env "$backup_dir/.env" &&
-sqlite3 -readonly data/bot.db ".backup '$backup_dir/bot.db'" &&
-sqlite3 -readonly "$backup_dir/bot.db" 'PRAGMA quick_check;' &&
-printf '备份目录 %s\n' "$backup_dir"
+docker compose pull && docker compose up -d
 ```
 
-### 首次升级话题管理
-
-首次启动新版时，机器人会自动增量迁移 SQLite。旧库 `users.thread_id` 只有话题 ID。若有与该用户和话题匹配的消息映射，使用映射记载的论坛群。跨群含混或多个用户争用同一话题时，保留旧记录并停用有冲突的路由。
-
-若已核实旧绑定来自同一个原论坛，可在**首次启动新版之前**将 `LEGACY_FORUM_GROUP_ID` 加到 `.env`，填该原管理群的实际负数 ID。此值用于补齐缺少匹配映射、归属唯一且没有别群映射证据的旧绑定。仅凭 `FORUM_GROUP_ID` 不会推断旧话题的归属。未指定原论坛或无法确认时，在管理群用 `/topics 用户ID` 查询，再在核对过的目标话题里用 `/bind 用户ID` 恢复。
-
-迁移成功后，可从环境配置移除 `LEGACY_FORUM_GROUP_ID`。以后修改该值或更换 `FORUM_GROUP_ID` 都不会再次导入。已确立归属的旧群话题留在历史里，新消息按新群绑定处理。
-
-确认备份检查返回 `ok` 后再更新。验证会话和等待转发的消息保存在进程内存中，重启后可能需要用户重新发送。
+**源码 Compose**
 
 ```bash
-git pull --ff-only
-docker compose up -d --build
-docker compose ps
+git pull --ff-only && docker compose -f docker-compose.source.yml up -d --build
 ```
+
+默认镜像标签是 `latest`。可在 `.env` 设置 `BOT_IMAGE_TAG` 为已发布的版本号或 `sha-<完整提交哈希>`，再执行 GHCR 更新命令。首次升级话题管理时，如需继承已核实原论坛的无映射旧绑定，首次启动前配置 `LEGACY_FORUM_GROUP_ID`。[首次升级话题管理](docs/deployment.md#首次升级话题管理)
+
+[指定镜像版本](docs/deployment.md#镜像版本) · [备份与回滚](docs/deployment.md#备份与回滚) · [迁移](docs/deployment.md#迁移) · [首次 GHCR 发布与包可见性](docs/deployment.md#ghcr-发布)
 
 ## 本地开发
 
-使用 Python 3.11 或更高版本。按快速部署部分准备 `.env`，在项目根目录执行以下命令。同一个 Bot Token 只能运行一个长轮询实例，开发时建议使用单独的测试机器人。
-
-```bash
-python3 -m venv .venv
-. .venv/bin/activate
-python -m pip install -r requirements.txt
-python -m pytest -q
-python bot.py
-```
+按 [Python venv](docs/deployment.md#python-venv) 安装依赖，在源码目录用 `.venv/bin/python -m pytest -q` 跑测试。需要连接 Telegram 时，请使用单独的测试机器人。
 
 ## 常见问题
 
@@ -240,7 +221,7 @@ python bot.py
 | 管理员回复没有到达用户 | 用 `/topics 用户ID` 核对主话题。确认发送者的个人 ID 在 `ADMIN_IDS` 中，且未使用匿名身份 |
 | 验证页提示失效或一直加载 | 从最新的私聊按钮重试。核对域名、HTTPS 证书、两条代理路径和 Cloudflare 主机名，确认手机能访问 Telegram 和 Cloudflare 脚本 |
 
-排查时可以在服务器上运行 `docker compose logs --tail=80`。日志可能含有 Bot Token 和用户信息，请先脱敏再分享。不要提交 `.env`、数据库或备份。
+拉取镜像、长轮询冲突和数据挂载见[常见部署故障](docs/deployment.md#常见部署故障)。分享日志前请移除 Token、密钥和用户信息。
 
 ## 致谢
 

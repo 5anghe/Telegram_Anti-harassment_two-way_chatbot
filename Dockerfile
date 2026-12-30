@@ -9,7 +9,7 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN python -m pip install --no-cache-dir -r requirements.txt
 
-COPY bot.py config.py ./
+COPY bot.py config.py LICENSE ./
 COPY database/*.py ./database/
 COPY handlers/*.py ./handlers/
 COPY services/*.py ./services/

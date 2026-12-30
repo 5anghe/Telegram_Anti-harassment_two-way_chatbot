@@ -1,5 +1,6 @@
 **
 !requirements.txt
+!LICENSE
 !bot.py
 !config.py
 !database/
