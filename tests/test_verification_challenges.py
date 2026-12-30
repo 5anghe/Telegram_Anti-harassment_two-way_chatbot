@@ -1,117 +1,63 @@
-import importlib.util
-from pathlib import Path
-import sys
-from types import ModuleType, SimpleNamespace
-from unittest.mock import AsyncMock
+import hmac
+import json
+import time
+from types import SimpleNamespace
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
 
+from services import verification
+from database.verification_settings import VerificationPolicy
 
-@pytest.fixture
-def verification(monkeypatch):
-    gemini_module = ModuleType("services.gemini_service")
-    gemini_module.gemini_service = SimpleNamespace(
-        generate_verification_challenge=AsyncMock()
-    )
-    monkeypatch.setitem(sys.modules, "services.gemini_service", gemini_module)
-
-    module_path = Path(__file__).resolve().parents[1] / "services" / "verification.py"
-    spec = importlib.util.spec_from_file_location(
-        "services.verification_under_test",
-        module_path,
-    )
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-
-    module.pending_verifications.clear()
-    yield module
-    module.pending_verifications.clear()
+POLICY = VerificationPolicy(True, True)
 
 
-@pytest.mark.asyncio
-async def test_stale_challenge_does_not_consume_attempt(
-    monkeypatch,
-    verification,
-):
-    challenges = [
-        {
-            "question": "first question",
-            "correct_answer": "first correct",
-            "options": ["first wrong", "first correct"],
-        },
-        {
-            "question": "second question",
-            "correct_answer": "second correct",
-            "options": ["second correct", "second wrong"],
-        },
-    ]
-    monkeypatch.setattr(
-        verification.gemini_service,
-        "generate_verification_challenge",
-        AsyncMock(side_effect=challenges),
-    )
-    blacklist = AsyncMock()
-    monkeypatch.setattr(verification.db, "add_to_blacklist", blacklist)
+def signed_init_data(bot_token, user_id, auth_date):
+    fields = {"auth_date": str(auth_date), "user": json.dumps({"id": user_id})}
+    payload = "\n".join(f"{key}={value}" for key, value in sorted(fields.items()))
+    secret = hmac.digest(b"WebAppData", bot_token.encode(), "sha256")
+    signature = hmac.digest(secret, payload.encode(), "sha256").hex()
+    return urlencode({**fields, "hash": signature})
 
-    _, first_keyboard = await verification.create_verification(42)
-    first_data = first_keyboard.inline_keyboard[0][0].callback_data
-    _, first_challenge_id, first_index = first_data.split(":")
 
-    first_result = await verification.verify_answer(
-        42,
-        first_challenge_id,
-        int(first_index),
-    )
-    current = verification.pending_verifications[42]
-    attempts_after_first_answer = current["attempts"]
+def test_telegram_init_data_checks_signature_and_freshness():
+    token = "123:test-token"
+    now = int(time.time())
+    valid = signed_init_data(token, 42, now)
 
-    stale_result = await verification.verify_answer(
-        42,
-        first_challenge_id,
-        int(first_index),
-    )
-
-    assert first_result[0] is False
-    assert first_result[3] is not None
-    assert attempts_after_first_answer == 1
-    assert stale_result[4] is True
-    assert verification.pending_verifications[42] is current
-    assert current["attempts"] == 1
-    blacklist.assert_not_awaited()
+    assert verification.telegram_user_id(valid, token) == 42
+    assert verification.telegram_user_id(valid.replace("42%7D", "43%7D"), token) is None
+    assert verification.telegram_user_id(valid + "&auth_date=1", token) is None
+    assert verification.telegram_user_id(signed_init_data(token, 42, now - 301), token) is None
+    assert verification.telegram_user_id(signed_init_data(token, 42, now + 31), token) is None
 
 
 @pytest.mark.asyncio
-async def test_keyboard_uses_option_index_and_current_challenge_id(
-    monkeypatch,
-    verification,
-):
-    challenge = {
-        "question": "choose",
-        "correct_answer": "a very long answer with : and _",
-        "options": ["a very long answer with : and _", "other"],
-    }
-    monkeypatch.setattr(
-        verification.gemini_service,
-        "generate_verification_challenge",
-        AsyncMock(return_value=challenge),
-    )
-    update_verification = AsyncMock()
-    monkeypatch.setattr(
-        verification.db,
-        "update_user_verification",
-        update_verification,
-    )
+async def test_verification_button_reuses_session_until_it_expires(monkeypatch):
+    monkeypatch.setattr(verification.config, "TURNSTILE_WEBAPP_URL", "https://bot.example.com/verify")
+    monkeypatch.setattr(verification.config, "TURNSTILE_SITE_KEY", "site-key")
+    monkeypatch.setattr(verification.config, "TURNSTILE_SECRET_KEY", "secret-key")
+    monkeypatch.setattr(verification.config, "VERIFICATION_TIMEOUT", 300)
+    user_data = {}
+    _, keyboard = await verification.verification_prompt(user_data, POLICY)
+    link = urlsplit(keyboard.inline_keyboard[0][0].web_app.url)
+    session = verification.get_verification_session(user_data)
 
-    _, keyboard = await verification.create_verification(42)
-    callback_data = keyboard.inline_keyboard[0][0].callback_data
-    _, challenge_id, option_index = callback_data.split(":")
+    assert link.hostname == "bot.example.com"
+    assert parse_qs(link.query) == {"session": [session.id]}
+    await verification.verification_prompt(user_data, POLICY)
+    assert verification.get_verification_session(user_data) == session
 
-    result = await verification.verify_answer(
-        42,
-        challenge_id,
-        int(option_index),
-    )
+    monkeypatch.setattr(verification, "time", SimpleNamespace(monotonic=lambda: session.expires_at + 1))
+    assert verification.get_verification_session(user_data) is None
+    await verification.verification_prompt(user_data, POLICY)
+    assert verification.get_verification_session(user_data).id != session.id
 
-    assert len(callback_data.encode()) <= 64
-    assert result[0] is True
-    update_verification.assert_awaited_once_with(42, is_verified=True)
+
+@pytest.mark.parametrize("url", ["http://bot.example.com/verify", "https://bot.example.com/other"])
+@pytest.mark.asyncio
+async def test_verification_button_requires_https_verify_url(monkeypatch, url):
+    monkeypatch.setattr(verification.config, "TURNSTILE_WEBAPP_URL", url)
+    monkeypatch.setattr(verification.config, "TURNSTILE_SITE_KEY", "site-key")
+    monkeypatch.setattr(verification.config, "TURNSTILE_SECRET_KEY", "secret-key")
+    assert (await verification.verification_prompt({}, POLICY))[1] is None

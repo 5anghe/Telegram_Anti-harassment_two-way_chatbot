@@ -29,9 +29,10 @@ def _load_user_handler(monkeypatch):
     _stub_module(
         monkeypatch,
         "services.verification",
-        create_verification=AsyncMock(),
-        is_verification_pending=lambda user_id: (False, False),
-        get_pending_verification_message=lambda user_id: None,
+        verification_prompt=AsyncMock(return_value=("请完成人机验证", object())),
+        VerificationSession=object,
+        clear_verification_session=Mock(),
+        get_verification_session=Mock(),
     )
     _stub_module(
         monkeypatch,
@@ -61,6 +62,7 @@ def _load_user_handler(monkeypatch):
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    module.get_policy = AsyncMock(return_value=SimpleNamespace(first=True, unblock=True))
     return module
 
 
@@ -96,13 +98,13 @@ def _configure_unverified_user(monkeypatch, user_handler):
     monkeypatch.setattr(
         user_handler.rate_limiter,
         "check_user_rate_limit",
-        AsyncMock(return_value=(False, False)),
+        AsyncMock(return_value=(False, None)),
         raising=False,
     )
     monkeypatch.setattr(
         user_handler.db,
-        "is_blacklisted",
-        AsyncMock(return_value=(False, False)),
+        "delivery_restrictions",
+        AsyncMock(return_value=(False, False, 0)),
     )
     monkeypatch.setattr(
         user_handler.db,
@@ -113,16 +115,6 @@ def _configure_unverified_user(monkeypatch, user_handler):
         user_handler.db,
         "update_user_profile",
         AsyncMock(),
-    )
-    monkeypatch.setattr(
-        user_handler,
-        "is_verification_pending",
-        Mock(return_value=(True, False)),
-    )
-    monkeypatch.setattr(
-        user_handler,
-        "get_pending_verification_message",
-        Mock(return_value=("verification question", object())),
     )
 
 
@@ -415,6 +407,7 @@ async def test_closed_topic_is_reopened_and_relay_retried(monkeypatch):
 @pytest.mark.asyncio
 async def test_moderation_status_cleanup_failure_does_not_block_relay(monkeypatch):
     user_handler = _load_user_handler(monkeypatch)
+    monkeypatch.setattr(user_handler.config, "ENABLE_AI_FILTER", True)
     analyzing_message = SimpleNamespace(
         delete=AsyncMock(side_effect=NetworkError("delete failed")),
         edit_text=AsyncMock(),
@@ -455,11 +448,6 @@ async def test_moderation_status_cleanup_failure_does_not_block_relay(monkeypatc
 @pytest.mark.asyncio
 async def test_verified_failed_batch_is_retained_for_next_attempt(monkeypatch):
     user_handler = _load_user_handler(monkeypatch)
-    _stub_module(
-        monkeypatch,
-        "network_test.handlers",
-        handle_message=AsyncMock(return_value=False),
-    )
     user = SimpleNamespace(
         id=42,
         username="sender",
@@ -472,13 +460,13 @@ async def test_verified_failed_batch_is_retained_for_next_attempt(monkeypatch):
     monkeypatch.setattr(
         user_handler.rate_limiter,
         "check_user_rate_limit",
-        AsyncMock(return_value=(False, False)),
+        AsyncMock(return_value=(False, None)),
         raising=False,
     )
     monkeypatch.setattr(
         user_handler.db,
-        "is_blacklisted",
-        AsyncMock(return_value=(False, False)),
+        "delivery_restrictions",
+        AsyncMock(return_value=(False, False, 0)),
     )
     monkeypatch.setattr(
         user_handler.db,

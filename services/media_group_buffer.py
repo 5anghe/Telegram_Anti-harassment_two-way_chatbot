@@ -7,6 +7,7 @@ from telegram import ReplyParameters, Update
 from telegram.ext import ContextTypes
 
 from config import config
+from database.rate_limit_settings import rate_settings
 
 
 logger = logging.getLogger(__name__)
@@ -14,8 +15,6 @@ logger = logging.getLogger(__name__)
 _BUFFER_KEY = "message_relay_media_groups"
 _SEMAPHORE_KEY = "message_relay_worker_semaphore"
 _SETTLE_SECONDS = 1.0
-_MAX_ENTRIES_PER_CONVERSATION = max(20, config.MAX_MESSAGES_PER_MINUTE * 2)
-_MAX_GLOBAL_ENTRIES = max(100, config.MAX_WORKERS * config.MAX_MESSAGES_PER_MINUTE * 4)
 
 
 def _get_queue(context, conversation_id: int):
@@ -51,13 +50,14 @@ def _worker_semaphore(context):
 
 
 def _queue_has_capacity(queues, queue) -> bool:
+    limit = rate_settings.current.per_minute
     global_entries = sum(
         len(existing_queue["entries"])
         for existing_queue in queues.values()
     )
     return (
-        len(queue["entries"]) < _MAX_ENTRIES_PER_CONVERSATION
-        and global_entries < _MAX_GLOBAL_ENTRIES
+        len(queue["entries"]) < max(20, limit * 2)
+        and global_entries < max(100, config.MAX_WORKERS * limit * 4)
     )
 
 

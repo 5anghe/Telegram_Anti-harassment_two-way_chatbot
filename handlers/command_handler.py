@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes
+from database.live_settings import chat_settings
 from database import models as db
 from services.blacklist import block_user, unblock_user, get_blacklist_keyboard
 from utils.decorators import admin_only
@@ -17,14 +18,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             language_code=user.language_code
         )
     
-    welcome_message = (
-        f"你好, {user.first_name}!\n\n"
-        "欢迎使用双向聊天机器人。\n"
-        "你可以直接在这里发送消息，管理员会尽快回复你。\n\n"
-        "输入 /help 查看更多帮助信息。"
-    )
-    
-    await update.message.reply_text(welcome_message)
+    await update.message.reply_text(chat_settings.current.greeting(user.first_name, start=True))
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     help_text = (
@@ -32,7 +26,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "功能列表:\n"
         "- 发送文本、图片、视频、音频和文档\n"
         "- 支持Markdown格式\n"
-        "- 首次发送消息需要进行人机验证\n\n"
+        "- 按机器人提示完成人机验证\n\n"
         "管理员命令:\n"
         "- `/block` - 在用户话题输入拉黑用户\n"
         "- `/blacklist` - 查看黑名单\n"
@@ -135,6 +129,11 @@ async def getid(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 @admin_only
 async def panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    message, keyboard = await main_panel()
+    await update.message.reply_text(message, reply_markup=keyboard)
+
+
+async def main_panel():
     total_users = await db.get_total_users_count()
     blocked_users = await db.get_blocked_users_count()
     exempted_users = await db.get_exemptions_count()
@@ -146,6 +145,7 @@ async def panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"总用户数: {total_users}\n"
         f"黑名单用户数: {blocked_users}\n"
         f"豁免用户数: {exempted_users}\n"
+        f"AI 内容审查: {'已启用' if chat_settings.current.ai_enabled else '已禁用'}\n"
         f"自动回复状态: {'已启用' if is_enabled else '已禁用'}\n\n"
         f"请选择要查看的功能："
     )
@@ -153,15 +153,13 @@ async def panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     keyboard = [
         [InlineKeyboardButton("黑名单管理", callback_data="panel_blacklist_page_1"), InlineKeyboardButton("所有用户信息", callback_data="panel_stats")],
         [InlineKeyboardButton("被过滤消息", callback_data="panel_filtered_page_1"), InlineKeyboardButton("自动回复管理", callback_data="panel_autoreply")],
-        [InlineKeyboardButton("豁免名单管理", callback_data="panel_exemptions_page_1"), InlineKeyboardButton("网络测试管理", callback_data="panel_network_test")],
-        [InlineKeyboardButton("RSS 功能管理", callback_data="panel_rss"), InlineKeyboardButton("AI 模型设置", callback_data="panel_ai_settings")],
+        [InlineKeyboardButton("豁免名单管理", callback_data="panel_exemptions_page_1"), InlineKeyboardButton("AI 模型设置", callback_data="panel_ai_settings")],
+        [InlineKeyboardButton("人机验证管理", callback_data="panel_verification"), InlineKeyboardButton("限流处罚设置", callback_data="panel_rate_limit")],
+        [InlineKeyboardButton("AI 内容审查", callback_data="panel_moderation"), InlineKeyboardButton("欢迎语设置", callback_data="panel_welcome")],
     ]
     
-    await update.message.reply_text(
-        message,
-        reply_markup=InlineKeyboardMarkup(keyboard),
-        parse_mode='Markdown'
-    )
+    return message, InlineKeyboardMarkup(keyboard)
+
 
 @admin_only
 async def exempt(update: Update, context: ContextTypes.DEFAULT_TYPE):

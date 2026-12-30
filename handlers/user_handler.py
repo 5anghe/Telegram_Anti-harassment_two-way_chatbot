@@ -3,8 +3,13 @@ import logging
 from telegram import ReplyParameters, Update
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
+from database.live_settings import chat_settings
 from database import models as db
-from services.verification import create_verification, is_verification_pending, get_pending_verification_message
+from database.verification_settings import get_policy
+from database.rate_limit_settings import TEMPORARY_MINUTES, get_rate_limit_policy
+from services.verification import (
+    VerificationSession, clear_verification_session, get_verification_session, verification_prompt,
+)
 from services.thread_manager import get_or_create_thread
 from services.gemini_service import gemini_service
 from services.media_group_buffer import (
@@ -29,14 +34,13 @@ async def handle_invalid_thread(
 ):
     await db.reset_user_relay_state(user_id)
     context.user_data['pending_updates'] = [pending_updates or [update]]
-    question, keyboard = await create_verification(user_id)
-    full_message = (
-        "您的话题已被关闭，请重新进行验证以发送消息。\n\n"
-        f"{question}"
-    )
+    policy = await get_policy()
+    if not policy.first:
+        await update.effective_message.reply_text("您的话题需要重新创建。请再发送一条消息以重试。")
+        return
+    prompt, keyboard = await verification_prompt(context.user_data, policy)
     await update.effective_message.reply_text(
-        text=full_message,
-        reply_markup=keyboard
+        f"您的话题需要重新创建。\n\n{prompt}", reply_markup=keyboard
     )
 
 async def _resend_message(update: Update, context: ContextTypes.DEFAULT_TYPE, thread_id: int):
@@ -56,7 +60,7 @@ async def _message_passes_moderation(
     user_id: int,
     rejection_action: str = "转发",
 ) -> bool:
-    if await db.is_exempted(user_id):
+    if not chat_settings.current.ai_enabled or await db.is_exempted(user_id):
         return True
 
     image_bytes = None
@@ -114,62 +118,67 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
 
+async def _handle_excess_message(message, context, user_id: int, warned_revision: int | None):
+    policy = await get_rate_limit_policy()
+    minutes = TEMPORARY_MINUTES.get(policy.penalty)
+    if warned_revision != policy.revision:
+        if policy.penalty == "permanent":
+            consequence = "继续超限将被永久封禁。"
+        elif minutes:
+            consequence = f"继续超限将被限制发言 {minutes} 分钟。"
+        else:
+            consequence = "恢复前，超限消息不会转发，也不再重复提醒。"
+        await message.reply_text(
+            f"发送过于频繁，每分钟最多 {policy.per_minute} 条消息。\n"
+            f"本次消息未转发，请稍后重新发送。{consequence}"
+        )
+        # Only escalate after Telegram accepted the warning for this exact policy.
+        await rate_limiter.mark_user_warned(user_id, policy.revision)
+        return
+
+    if policy.penalty == "permanent":
+        await db.add_to_blacklist(
+            user_id, reason="忽略速率限制警告，多次超出限制",
+            blocked_by=config.BOT_ID, permanent=True,
+        )
+        await db.set_user_blacklist_strikes(user_id, 99)
+        notice = "您在收到警告后仍然超限，已被永久封禁。如有疑问请联系管理员。"
+    elif minutes:
+        await db.limit_user_temporarily(user_id, minutes)
+        notice = f"您在收到警告后仍然超限，已限制发言 {minutes} 分钟。到期后请重新发送消息。"
+    else:
+        return
+    clear_verification_session(context.user_data)
+    await rate_limiter.clear_user_warning(user_id)
+    await message.reply_text(notice)
+
+
 async def _handle_new_messages(updates, context: ContextTypes.DEFAULT_TYPE):
     updates = sorted(updates, key=lambda item: item.effective_message.message_id)
     update = updates[0]
     message = update.effective_message
     user = update.effective_user
 
-    if len(updates) == 1:
-        from network_test.handlers import handle_message as network_handle_message
-        network_update = update
-        if getattr(update, "message", None) is None and isinstance(update, Update):
-            network_update = Update(
-                update_id=update.update_id,
-                message=update.effective_message,
-            )
-        handled = await network_handle_message(network_update, context)
-        if handled:
-            return
-
-    is_over_limit, was_warned = await rate_limiter.check_user_rate_limit(user.id)
-    if is_over_limit:
-        if was_warned:
-            await db.add_to_blacklist(
-                user.id,
-                reason="忽略速率限制警告，多次超出限制",
-                blocked_by=config.BOT_ID,
-                permanent=True,
-            )
-            await db.set_user_blacklist_strikes(user.id, 99)
-            await message.reply_text(
-                "您收到速率警告后仍然超出速率限制，已被永久封禁。\n\n"
-                "如有疑问请联系管理员。"
-            )
-        else:
-            await rate_limiter.mark_user_warned(user.id)
-            await message.reply_text(
-                "警告：您发送消息过于频繁，已超过速率限制。\n\n"
-                f"当前速率限制规则：每分钟最多 {config.MAX_MESSAGES_PER_MINUTE} 条消息。\n\n"
-                "请稍后再试。如果继续超出限制，您将被永久封禁。"
-            )
+    is_blocked, is_permanent, remaining = await db.delivery_restrictions(user.id)
+    if remaining and not is_permanent:
+        await message.reply_text(f"发言暂时受限，还剩 {remaining} 秒。到期后请重新发送消息。")
         return
-
-    is_blocked, is_permanent = await db.is_blacklisted(user.id)
     if is_blocked:
         if is_permanent:
             await message.reply_text("你已被永久封禁，如有疑问请联系管理员。")
             return
-        if not config.AUTO_UNBLOCK_ENABLED:
+        policy = await get_policy()
+        if not policy.unblock:
             await message.reply_text("自动解封功能已禁用。请联系管理员进行申诉。")
             return
 
-        from services.blacklist import start_unblock_process
-        response, keyboard = await start_unblock_process(user.id)
-        if response and keyboard:
-            await message.reply_text(response, reply_markup=keyboard, parse_mode="Markdown")
-        elif response:
-            await message.reply_text(response)
+        prompt, keyboard = await verification_prompt(context.user_data, policy, unblock=True)
+        await message.reply_text(prompt, reply_markup=keyboard)
+        return
+
+    over_limit, warned_revision = await rate_limiter.check_user_rate_limit(user.id)
+    if over_limit:
+        await _handle_excess_message(message, context, user.id, warned_revision)
         return
 
     user_data = await db.get_user(user.id)
@@ -181,12 +190,7 @@ async def _handle_new_messages(updates, context: ContextTypes.DEFAULT_TYPE):
             last_name=user.last_name,
             language_code=user.language_code,
         )
-        await message.reply_text(
-            f"你好, {user.first_name}!\n\n"
-            "欢迎使用双向聊天机器人。\n"
-            "你可以直接在这里发送消息，管理员会尽快回复你。\n\n"
-            "不过，在你发送第一条消息前，请先完成人机验证。"
-        )
+        await message.reply_text(chat_settings.current.greeting(user.first_name))
         user_data = await db.get_user(user.id)
     else:
         await db.update_user_profile(
@@ -198,25 +202,13 @@ async def _handle_new_messages(updates, context: ContextTypes.DEFAULT_TYPE):
         )
 
     if not user_data.get("is_verified"):
-        if not config.VERIFICATION_ENABLED:
-            await db.update_user_verification(user.id, is_verified=True)
-        else:
+        policy = await get_policy()
+        if policy.first:
             _append_pending_batch(context, updates)
-            has_pending, is_expired = is_verification_pending(user.id)
-            if has_pending and not is_expired:
-                verification_data = get_pending_verification_message(user.id)
-                if verification_data:
-                    question, keyboard = verification_data
-                    await message.reply_text(
-                        "您还有未完成的人机验证，请先完成验证后再发送消息。\n\n"
-                        f"请完成人机验证: \n\n{question}",
-                        reply_markup=keyboard,
-                    )
-                    return
-
-            question, keyboard = await create_verification(user.id)
-            await message.reply_text(question, reply_markup=keyboard)
+            prompt, keyboard = await verification_prompt(context.user_data, policy)
+            await message.reply_text(prompt, reply_markup=keyboard)
             return
+        clear_verification_session(context.user_data)
 
     if _pending_batches(context):
         _append_pending_batch(context, updates)
@@ -375,6 +367,28 @@ async def _forward_verified_messages(
     except Exception:
         logger.exception("自动回复发送失败，原始消息已成功转发")
     return True
+
+
+async def finish_verification(context, user_id: int, session: VerificationSession) -> tuple[bool, str]:
+    """Called in the same per-user queue as new messages, for all verification methods."""
+    if get_verification_session(context.user_data) != session:
+        return False, "验证已失效，请重新发送消息。"
+    completed = await db.complete_verification(
+        user_id, unblock=session.unblock, revision=session.revision, method=session.method,
+    )
+    clear_verification_session(context.user_data)
+    if not completed:
+        return False, "账号状态或验证设置已变化，请重新发送消息。"
+    if _pending_batches(context):
+        try:
+            await _forward_pending_batches(context, user_id)
+        except Exception:
+            logger.exception("用户 %s 验证通过后处理暂存消息失败", user_id)
+    if _pending_batches(context):
+        return True, "验证已通过。请查看聊天中的发送状态，暂存消息可在下次发消息时重试。"
+    if session.unblock:
+        return True, "验证已通过，临时限制已解除。请返回聊天重新发送消息。"
+    return True, "验证已通过。您可以返回聊天继续发送消息。"
 
 
 async def _forward_pending_batches(
@@ -601,8 +615,8 @@ async def _handle_edited_message_now(
     if not mapping or mapping["user_id"] != user.id:
         return
 
-    is_blocked, _ = await db.is_blacklisted(user.id)
-    if is_blocked:
+    is_blocked, _, remaining = await db.delivery_restrictions(user.id)
+    if is_blocked or remaining:
         return
 
     if not await _message_passes_moderation(

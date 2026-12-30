@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>人机验证</title>
+  <style>
+    :root {
+      font-family: system-ui, sans-serif;
+      color: var(--tg-theme-text-color, CanvasText);
+      background: var(--tg-theme-bg-color, Canvas);
+    }
+    body { margin: 0; }
+    main {
+      box-sizing: border-box;
+      max-width: 27rem;
+      margin: 0 auto;
+      padding: clamp(2rem, 12dvh, 5rem) clamp(1rem, 5vw, 2rem) 2rem;
+    }
+    h1 { margin: 0 0 0.7rem; font-size: 1.65rem; line-height: 1.25; }
+    p { margin: 0 0 1.35rem; line-height: 1.65; }
+    #widget { margin-block: 1rem; }
+    button {
+      border: 0;
+      border-radius: 0.65rem;
+      background: var(--tg-theme-button-color, #2463c2);
+      color: var(--tg-theme-button-text-color, white);
+      padding: 0.7rem 1rem;
+      min-height: 44px;
+      font: inherit;
+      cursor: pointer;
+    }
+  </style>
+  <script defer src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script defer src="/verify/app.js"></script>
+</head>
+<body>
+  <main data-site-key="__TURNSTILE_SITE_KEY__">
+    <h1>人机验证</h1>
+    <p id="status" role="status">请从 Telegram 聊天中的「打开验证」按钮进入。</p>
+    <div id="widget" hidden></div>
+    <button id="retry" type="button" hidden>重试</button>
+    <button id="close" type="button" hidden>返回聊天</button>
+  </main>
+</body>
+</html>

@@ -34,7 +34,11 @@
 
 - [✨ 核心特性](#-核心特性)
 - [🚀 快速开始 (Docker 推荐)](#-快速开始-docker-推荐)
-- [🛠️ (可选) 手动部署](#️-可选-手动部署)
+- [日常设置](#日常设置)
+- [限流处罚设置](#限流处罚设置)
+- [人机验证管理](#人机验证管理)
+- [Turnstile 验证页](#turnstile-验证页)
+- [🛠️ 手动部署](#️-手动部署)
 - [📖 使用指南](#-使用指南)
 - [🔧 配置说明](#-配置说明)
 - [🤝 贡献指南](#-贡献指南)
@@ -48,16 +52,14 @@
 | :--- | :--- |
 | 💬 **话题群组管理** | 利用 Telegram Forum 功能，为每位用户创建独立对话线程，自动展示用户信息，便于消息追溯与管理。 |
 | 🔁 **双向格式同步** | 双向保留消息回复、选段引用、富文本与媒体格式，并将后续文本、说明和媒体编辑同步到对应消息。 |
-| 🤖 **AI 智能筛选** | 集成 Google Gemini API 及 OpenAI (兼容) API，可智能识别潜在的垃圾信息或恶意内容，并用于生成多样化的人机验证问题。支持动态切换模型和多模态识别。 |
-| 🛡️ **人机验证系统** | 新用户首次交互时需通过 AI 生成的验证问题，有效拦截自动化机器人骚扰。 |
+| 🤖 **AI 智能筛选** | 集成 Google Gemini API 及 OpenAI (兼容) API，可智能识别潜在的垃圾信息或恶意内容。支持动态切换模型和多模态识别。 |
+| 🛡️ **人机验证系统** | 支持 Turnstile、AI 出题、本地题库。管理员可在 `/panel` 里开关和排序。 |
 | ⚡ **高性能处理** | 基于 `asyncio` 的异步消息队列和多 Worker 并行处理机制，轻松应对高并发场景，杜绝消息堵塞。 |
 | 🖼️ **多媒体支持** | 无缝转发图片、视频、音频、文档等多种媒体格式，并完整保留 Markdown 格式。 |
-| ⚫ **黑名单管理** | 管理员可轻松拉黑/解封用户。被拉黑用户将收到友好提示，并可通过 AI 生成的问答挑战进行自助解封。 |
+| ⚫ **黑名单管理** | 管理员可轻松拉黑/解封用户。启用自动解封时，临时封禁用户可通过当前启用的验证方式自助解封。 |
 | 🛡️ **内容审查豁免** | 管理员可以为信任用户设置临时或永久豁免，跳过 AI 内容审查，提升沟通效率。 |
 | 🔐 **权限控制** | 基于 Telegram ID 的多管理员权限系统，确保只有授权人员才能执行管理操作。 |
 | 🤖 **智能自动回复** | 基于知识库的 AI 自动回复功能，在内容审查通过后自动回答用户问题，支持 Markdown 格式，管理员可随时查看自动回复内容。 |
-| 🌐 **网络测试工具** | 集成网络测试功能，支持通过远程服务器进行 Ping 测试和路由追踪（NextTrace），支持 ICMP 和 TCP 模式，方便进行网络诊断。 |
-| 📰 **RSS 订阅推送** | 在私聊中管理 RSS 列表、关键词和自定义页脚，并按需推送最新条目。 |
 
 ---
 
@@ -66,17 +68,17 @@
 > [!TIP]\
 > 我们强烈推荐使用 Docker 进行部署，这可以为您免去环境配置的麻烦。
 
-1. 首先，在您的服务器上创建一个目录，用于存放机器人的配置和数据。
+1. 克隆项目并进入目录。
 
 ```bash
-mkdir tg-bot-data
-cd tg-bot-data
+git clone https://github.com/5anghe/Telegram_Anti-harassment_two-way_chatbot.git
+cd Telegram_Anti-harassment_two-way_chatbot
 ```
 
-2. 下载 .env.example 配置文件模板，并重命名为 .env
+2. 复制项目中的配置模板。
 
 ```bash
-wget https://raw.githubusercontent.com/Hamster-Prime/Telegram_Anti-harassment_two-way_chatbot/main/.env.example -O .env
+cp .env.example .env
 ```
 
 3. 编辑 .env 文件，填入您的配置
@@ -120,7 +122,7 @@ ENABLE_AI_FILTER=true
 # AI判断的置信度阈值（0-100），高于此值才会被认为是恶意内容
 AI_CONFIDENCE_THRESHOLD=70
 
-# --- 功能开关 ---
+# --- 功能开关（首次在面板保存后，以数据库中的设置为准）---
 
 # 是否启用新用户人机验证
 VERIFICATION_ENABLED=true
@@ -140,16 +142,14 @@ MAX_WORKERS=5
 # 队列中消息的超时时间（秒）
 QUEUE_TIMEOUT=30
 
-# --- 验证配置 ---
-
-# 人机验证的超时时间（秒）
+# --- Turnstile 验证配置 ---
+TURNSTILE_WEBAPP_URL=https://bot.example.com/verify
+TURNSTILE_SITE_KEY=
+TURNSTILE_SECRET_KEY=
+TURNSTILE_BIND_HOST=127.0.0.1
+TURNSTILE_BIND_PORT=8080
 VERIFICATION_TIMEOUT=300
-
-# 用户最大尝试验证次数
 MAX_VERIFICATION_ATTEMPTS=3
-
-# --- 速率限制 ---
-# 通常不需要修改
 
 # Bot每分钟最大处理消息数（每个用户）
 MAX_MESSAGES_PER_MINUTE=30
@@ -168,46 +168,86 @@ MAX_MESSAGES_PER_MINUTE=30
 > [!TIP]\
 > 配置好 .env 文件，选择 Docker-compose / Docker 部署 Chatbot
 
-### 使用 Docker-Compose
+### 使用 Docker Compose
 
-1. 下载 docker-compose.yml:
+从当前代码构建并启动。更新代码后，重新运行同一命令即可。
+
 ```bash
-wget https://raw.githubusercontent.com/Hamster-Prime/Telegram_Anti-harassment_two-way_chatbot/main/docker-compose.yml
+docker compose up -d --build
 ```
 
-2. 使用 Docker Compose 运行:
-```bash
-docker compose up -d
-```
+容器内验证服务监听 `8080`，Compose 把它映射到宿主机的 `127.0.0.1:8080`。可以通过 `.env` 中的 `TURNSTILE_BIND_PORT` 修改宿主机端口。现有数据库可以放在 `./data` 继续使用。
 
-更新容器：
-```bash
-# 在tg-bot-data目录下，执行以下命令
-docker compose down
-docker compose pull
-docker compose up -d
-```
-
-[使用 Watchtower 自动更新本项目](watchtower/README.md)
-
----
 ### 使用 Docker Run
 
 ```bash
+docker build -t tg-antiharassment-bot:local .
 docker run -d \
   --name tg-antiharassment-bot \
-  -v $(pwd)/.env:/app/.env \
-  -v $(pwd)/data:/app/data \
+  --env-file .env \
+  -e TURNSTILE_BIND_HOST=0.0.0.0 \
+  -e TURNSTILE_BIND_PORT=8080 \
+  -p 127.0.0.1:8080:8080 \
+  -v "$(pwd)/data:/app/data" \
   --restart unless-stopped \
-  weijiaqaq/tg-antiharassment-bot:latest
+  tg-antiharassment-bot:local
 ```
-> **命令解析:**
-> - `-d`: 在后台运行容器。
-> - `--name tg-antiharassment-bot`: 为容器指定一个名字。
-> - `-v $(pwd)/.env:/app/.env`: 将您当前目录下的 `.env` 文件挂载到容器中。
-> - `-v $(pwd)/data:/app/data`: 将数据目录挂载出来，确保持久化存储。
-> - `--restart unless-stopped`: 容器退出时自动重启，保证服务高可用。
-> - `weijiaqaq/tg-antiharassment-bot:latest`: 指定要运行的 Docker Hub 镜像。
+
+## 日常设置
+
+管理员私聊机器人发送 `/panel`。以下选项保存到 SQLite，下一次处理对应消息或验证时就会使用，无需重启。重启后保留已保存的设置。多位管理员同时操作时，过期按钮会提示刷新，避免覆盖他人的修改。
+
+| 面板入口 | 可调内容 | 生效范围 |
+|---|---|---|
+| 限流处罚设置 | 每分钟上限 1 至 600 条、超限处罚 | 沿用最近 60 秒的计数，变更后首次超限重新警告 |
+| 人机验证管理 | 首次验证、自助解封、验证方式和顺序、有效期 30 至 3600 秒、答错上限 1 至 20 次 | 修改后，未完成验证的用户需重新发消息获取入口。已通过的用户不受影响 |
+| AI 内容审查 | 开启或关闭 | 影响后续的消息审核，独立于 AI 出题和自动回复。开启前需为当前提供商配置密钥 |
+| 欢迎语设置 | 编辑、预览、确认保存、恢复默认 | 发送 `/start` 或未注册用户第一次私聊时显示。支持 1 至 1500 个字符的纯文本，最多使用 5 次 `{name}` 代入名字 |
+
+数字可以点选预设，也可以点「自定义数值」。自定义数值和欢迎语编辑只接受管理员在私聊中直接回复机器人发出的输入提示，10 分钟内有效，回复「取消」退出。数字回复后立即保存，欢迎语需在预览后点击「确认保存」。
+
+首次设置前，机器人沿用环境变量的初始值和内置欢迎语。面板不会改写 `.env`。密钥、管理员 ID、群组 ID 和 Turnstile 域名等部署配置仍通过环境变量管理。使用 Compose 修改环境变量后需重新创建容器，仅重启容器不会更新这些变量。
+
+## 限流处罚设置
+
+在 Telegram 中发送 `/panel`，打开「限流处罚设置」。点「每分钟上限」调整每位用户连续 60 秒内可发送的新消息数，初始值取自 `MAX_MESSAGES_PER_MINUTE`，默认 30 条。同一批相册按一条计算。首次超限时机器人会警告用户，超出的消息不会转发或排队，恢复后需要重新发送。用户成功回到限额内后，下一次超限会重新警告。
+
+管理员可以随时更改连续超限的处理方式，保存到 SQLite 后立即生效，无需重启。更换规则后，仍在超限的用户会先收到新警告。已生效的限制和黑名单不随设置变更。
+
+- **仅警告**。在恢复前拦截后续超限消息，不重复提醒，不封禁。
+- **临时限制**。可选择 5、15 或 60 分钟。期间不转发消息或同步编辑。限制独立于黑名单，重启后仍然有效，到期自动解除。管理员可以用 `/unblock 用户ID` 提前解除。
+- **永久封禁**。保留原有默认行为，收到警告后仍然超限的用户将被加入永久黑名单，需由管理员解封。
+
+通过「AI 内容审查」关闭审查后（初始开关为 `ENABLE_AI_FILTER`），机器人跳过内容审查，不发送分析提示，也不为审查下载图片或转换静态贴纸。限流、人机验证、AI 出题及知识库自动回复仍按各自的设置运行。
+
+## 人机验证管理
+
+在 Telegram 里发送 `/panel`，点击「人机验证管理」。默认仅启用 Turnstile。要同时保留两个备用方式，点亮「AI 出题」和「本地题库」。用 ↑ 和 ↓ 调整顺序，最上方的已启用方式优先。只用聊天答题时，先启用题库或 AI，再关闭 Turnstile，无需部署验证网页。
+
+- **首次验证**和**自助解封**可分开开关，共用同一套优先级。自助解封只适用于临时封禁。关闭首次验证期间不会将未验证用户永久标记为已通过。
+- **AI 出题**沿用当前 AI 提供商，可在「AI 模型设置」中为 Gemini 或 OpenAI 单独选择「验证出题模型」。发送给模型的内容只有出题要求。开启 AI 出题无需开启 AI 内容审核。**本地题库**有 29 道题，无需 API 密钥。
+- 服务端会跳过配置缺失的方式。AI 超时、出题格式不正确，或 Turnstile 服务端校验服务故障时，按顺序尝试下一项。用户答错、令牌被拒绝或用户设备加载不了页面时不会自动降低验证要求。没有可用方式时保留暂存消息，提示稍后重试。
+- 同一用户同时只有一个有效验证。问答默认答错 3 次后暂停 300 秒，初始值分别取自 `MAX_VERIFICATION_ATTEMPTS` 和 `VERIFICATION_TIMEOUT`。面板中的「有效期」同时控制验证会话时限和问答暂停时长。「答错上限」仅适用于 AI 出题和本地题库。Turnstile 令牌和 Telegram 启动数据仍各自校验有效期，页面打开太久可重新打开。超过等待时间后再次发消息即可重新验证。验证通过后仍按原有规则审核和转发暂存消息。
+- 首次在面板保存前，开关取自 `VERIFICATION_ENABLED` 和 `AUTO_UNBLOCK_ENABLED`。之后以 SQLite `settings` 表中的 `verification_policy` 为准，重启后保留。修改验证规则后旧验证失效，未完成验证的用户可再次发消息获取新入口，已通过的用户不受影响。
+
+## Turnstile 验证页
+
+Telegram Mini App 需要公网可访问的 HTTPS 地址。机器人进程会同时提供验证页、JavaScript 和服务端验证接口，可以在机器人所在服务器上用现有反向代理接入 HTTPS。
+
+1. 在 Cloudflare 控制台创建 Turnstile 小组件，将验证页的主机名（如 `bot.example.com`）添加到允许列表。
+2. 把站点密钥和服务端密钥写入 `.env` 的 `TURNSTILE_SITE_KEY` 和 `TURNSTILE_SECRET_KEY`，并把 `TURNSTILE_WEBAPP_URL` 配成实际的 `https://bot.example.com/verify`。
+3. 启动机器人。在 HTTPS 反向代理中将 `GET /verify`、`POST /verify` 和 `GET /verify/app.js` 转发给机器人，保持请求方法和路径。以下是使用默认端口的 Caddy 配置。
+
+   ```caddyfile
+   bot.example.com {
+       @verification path /verify /verify/app.js
+       reverse_proxy @verification 127.0.0.1:8080
+   }
+   ```
+
+4. 用一个尚未验证的 Telegram 账号私聊机器人，发送一条普通消息。点击机器人消息下方的「打开验证」，完成验证后确认这条消息出现在话题群。开启自助解封时，可用临时封禁的测试账号检查自助解封。
+
+为支持面板随时切换，Turnstile 配置完整时，验证页随机器人启动。关闭 Turnstile 后，机器人不再发放或接受这种验证。
 
 ---
 
@@ -417,127 +457,6 @@ python bot.py
 - 临时豁免到期后会自动恢复审查，无需手动操作
 - 建议谨慎使用永久豁免，仅对高度信任的用户使用
 - 可以随时通过 `/exempt remove` 移除豁免
-</details>
-
----
-
-### 🌐 网络测试功能
-
-机器人集成了强大的网络测试功能，支持通过远程服务器进行网络诊断。
-
-#### 功能特点
-
-- **Ping 测试**：通过远程服务器执行 Ping 测试，统计丢包率和延迟信息
-- **路由追踪**：使用 NextTrace 工具进行路由追踪，支持 ICMP 和 TCP 模式
-- **多服务器支持**：支持配置多个测试服务器，灵活选择测试节点
-- **交互式操作**：提供命令式和交互式两种使用模式，操作简单直观
-- **权限管理**：管理员自动拥有权限，普通用户需要授权才能使用
-
-<details>
-<summary>📝 更多详细说明 (点击展开)</summary>
-
-#### 使用步骤
-
-1. **配置服务器**（管理员）
-   - 使用 `/addserver` 命令添加测试服务器
-   - 支持交互式向导，逐步输入服务器信息
-   - 或使用命令格式：`/addserver "服务器名称" host port username password`
-
-2. **授权用户**（管理员）
-   - 使用 `/adduser <user_id>` 将用户添加到授权列表
-   - 管理员自动拥有权限，无需手动添加
-
-3. **执行测试**（授权用户）
-   - 使用 `/ping` 命令进行 Ping 测试
-   - 使用 `/nexttrace` 命令进行路由追踪
-   - 支持命令式（直接提供参数）和交互式（按提示操作）两种模式
-
-#### 命令说明
-
-**用户命令：**
-- `/ping [目标] [次数]` - 执行 Ping 测试，例如：`/ping 8.8.8.8 10`
-- `/nexttrace [目标]` - 执行路由追踪，例如：`/nexttrace google.com`
-
-**管理员命令：**
-- `/adduser <user_id>` - 添加授权用户
-- `/rmuser <user_id>` - 删除授权用户
-- `/addserver` - 交互式添加服务器
-- `/addserver "名称" host port username password` - 快速添加服务器
-- `/rmserver` - 删除服务器（显示列表选择）
-- `/rmserver "服务器名称"` - 快速删除指定服务器
-- `/install_nexttrace` - 在服务器上安装 NextTrace 工具
-
-#### 配置说明
-
-网络测试配置保存在 `data/network_test_config.json` 文件中，首次使用时会自动创建。配置文件格式：
-
-```json
-{
-  "ADMIN_USERS": [123456789],
-  "AUTHORIZED_USERS": [123456789, 987654321],
-  "SERVERS": [
-    {
-      "name": "测试服务器",
-      "host": "example.com",
-      "port": 22,
-      "username": "user",
-      "password": "password"
-    }
-  ]
-}
-```
-
-**注意：**
-- 管理员列表会自动从主配置（`.env` 中的 `ADMIN_IDS`）同步
-- 服务器密码以明文形式存储，请妥善保管配置文件
-- 建议定期备份配置文件
-
-#### 工作流程
-
-1. 用户发送 `/ping` 或 `/nexttrace` 命令
-2. 系统检查用户权限（管理员自动通过）
-3. 用户选择测试服务器（如果配置了多个）
-4. 用户输入测试目标（交互式模式）
-5. 系统通过 SSH 连接到服务器执行测试
-6. 返回格式化的测试结果
-
-#### 注意事项
-
-- 首次使用前需要管理员先添加测试服务器
-- 普通用户需要管理员授权才能使用网络测试功能
-- 路由追踪功能需要服务器上安装 NextTrace 工具（可使用 `/install_nexttrace` 自动安装）
-</details>
-
----
-
-### 📰 RSS 订阅功能
-
-本项目已整合高并发 RSS 机器人，可直接在 Telegram 私聊里管理订阅并按关键词过滤更新。
-
-#### 功能特点
-- 支持任意数量的 RSS 链接，自动并发轮询，新增条目即时推送
-- 为每个订阅源配置关键词、定制页脚和链接预览策略
-
-<details>
-<summary>📝 更多详细说明 (点击展开)</summary>
-
-#### 提示
-- 初次运行会在 `RSS_DATA_FILE` 指定的位置创建 JSON 文件，文件可备份以迁移订阅数据。
-- 管理员也可以随时在 `/panel` → “RSS 功能管理” 中开关功能、查看订阅并执行删除操作。
-- 在 `.env` 中添加 `RSS_CHECK_INTERVAL=300` 控制轮询间隔（秒），建议 ≥ 120 
-
-#### 命令列表（仅限私聊）
-- `/rss_add <url>` `/rss_remove <url|ID>` `/rss_list`：管理订阅源
-- `/rss_addkeyword <id> <关键词>` `/rss_removekeyword <id> <关键词>` `/rss_listkeywords <id>` `/rss_removeallkeywords <id>`：维护关键词过滤
-- `/rss_setfooter [文本]` `/rss_togglepreview`：设置自定义页脚与链接预览
-- `/rss_add_user <user_id>` `/rss_rm_user <user_id>`：仅管理员可用，用于维护 RSS 授权用户列表
-
-#### 工作流程
-1. 用户通过命令添加订阅源，机器人会在后台解析标题并记录 `last_entry_id`
-2. 轮询任务按 `RSS_CHECK_INTERVAL` 间隔并发抓取所有订阅
-3. 新条目会按关键词过滤，最多推送 5 条；剩余条目使用摘要提示防止刷屏
-4. 消息会附带自定义页脚并遵循是否显示链接预览的设定
-5. RSS 命令仅对 `ADMIN_IDS` 以及 `RSS_AUTHORIZED_USER_IDS` 中的用户生效
 </details>
 
 ---

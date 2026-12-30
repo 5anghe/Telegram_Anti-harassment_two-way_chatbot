@@ -4,9 +4,9 @@ from telegram import Update
 from telegram.ext import Application
 from config import config
 from handlers import register_handlers
-from rss import setup as setup_rss
 from database.db_manager import DatabaseManager
 from services.telegram_commands import register_bot_commands
+from services.turnstile_web import start_turnstile_web, stop_turnstile_web
 
 async def post_init(app: Application):
     config.BOT_ID = app.bot.id
@@ -14,6 +14,7 @@ async def post_init(app: Application):
     print(f"Bot ID: {config.BOT_ID} 已设置")
     print(f"Bot Username: {config.BOT_USERNAME} 已设置")
     await register_bot_commands(app)
+    await start_turnstile_web(app)
 
 def main():
     logging.basicConfig(
@@ -28,9 +29,14 @@ def main():
     db_manager = DatabaseManager(config.DATABASE_PATH)
     loop.run_until_complete(db_manager.initialize())
 
-    app = Application.builder().token(config.BOT_TOKEN).post_init(post_init).build()
+    app = (
+        Application.builder()
+        .token(config.BOT_TOKEN)
+        .post_init(post_init)
+        .post_shutdown(stop_turnstile_web)
+        .build()
+    )
 
-    setup_rss(app)
     register_handlers(app)
 
     config.validate()

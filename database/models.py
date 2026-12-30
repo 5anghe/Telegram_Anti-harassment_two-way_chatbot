@@ -1,5 +1,6 @@
 from datetime import datetime, timezone, timedelta
 from .db_manager import db_manager
+from .verification_settings import read_policy
 from config import config
 
 async def get_user(user_id: int):
@@ -47,6 +48,42 @@ async def update_user_verification(user_id: int, is_verified: bool):
             (1 if is_verified else 0, user_id)
         )
         await db.commit()
+
+
+async def complete_verification(user_id: int, *, unblock: bool, revision: int, method: str) -> bool:
+    async with db_manager.get_connection() as db:
+        # A concurrent admin edit must not authorize an old challenge.
+        await db.execute("BEGIN IMMEDIATE")
+        async with db.execute(
+            "SELECT 1 FROM rate_limit_timeouts WHERE user_id = ? AND expires_at > CAST(strftime('%s', 'now') AS INTEGER)",
+            (user_id,),
+        ) as cursor:
+            if await cursor.fetchone():
+                return False
+        policy = await read_policy(db)
+        if revision != policy.revision or not policy.allows(unblock) or method not in policy.methods:
+            return False
+        if unblock:
+            changed = await db.execute('''
+                UPDATE users SET is_verified = 1, is_blacklisted = 0, blacklist_strikes = 0
+                WHERE user_id = ? AND EXISTS (
+                    SELECT 1 FROM blacklist WHERE user_id = users.user_id AND permanent = 0
+                )
+            ''', (user_id,))
+            if changed.rowcount != 1:
+                return False
+            await db.execute('DELETE FROM blacklist WHERE user_id = ? AND permanent = 0', (user_id,))
+        else:
+            changed = await db.execute('''
+                UPDATE users SET is_verified = 1
+                WHERE user_id = ? AND NOT EXISTS (
+                    SELECT 1 FROM blacklist WHERE user_id = users.user_id
+                )
+            ''', (user_id,))
+            if changed.rowcount != 1:
+                return False
+        await db.commit()
+        return True
 
 async def update_user_thread_id(user_id: int, thread_id: int):
     async with db_manager.get_connection() as db:
@@ -263,6 +300,28 @@ async def get_filtered_messages_count() -> int:
             row = await cursor.fetchone()
             return row[0] if row else 0
 
+async def delivery_restrictions(user_id: int) -> tuple[bool, bool, int]:
+    """Read both restrictions in one query, including users without a profile."""
+    async with db_manager.get_connection() as db:
+        async with db.execute('''
+            SELECT (SELECT COALESCE(permanent, 0) FROM blacklist WHERE user_id = ?),
+                   (SELECT expires_at - CAST(strftime('%s', 'now') AS INTEGER)
+                      FROM rate_limit_timeouts WHERE user_id = ?)
+        ''', (user_id, user_id)) as cursor:
+            permanent, remaining = await cursor.fetchone()
+            return permanent is not None, bool(permanent), max(0, remaining or 0)
+
+
+async def limit_user_temporarily(user_id: int, minutes: int):
+    async with db_manager.get_connection() as db:
+        await db.execute('''
+            INSERT INTO rate_limit_timeouts (user_id, expires_at)
+            VALUES (?, CAST(strftime('%s', 'now') AS INTEGER) + ?)
+            ON CONFLICT(user_id) DO UPDATE SET expires_at = excluded.expires_at
+        ''', (user_id, minutes * 60))
+        await db.commit()
+
+
 async def is_blacklisted(user_id: int):
     async with db_manager.get_connection() as db:
         async with db.execute(
@@ -297,6 +356,7 @@ async def remove_from_blacklist(user_id: int):
             (user_id,)
         )
         await db.execute('DELETE FROM blacklist WHERE user_id = ?', (user_id,))
+        await db.execute('DELETE FROM rate_limit_timeouts WHERE user_id = ?', (user_id,))
         await db.commit()
 
 async def get_blacklist():

@@ -41,6 +41,12 @@ class DatabaseManager:
             await self.create_messages_table(db)
             await self.create_message_mappings_table(db)
             await self.create_blacklist_table(db)
+            await db.execute('''
+                CREATE TABLE IF NOT EXISTS rate_limit_timeouts (
+                    user_id INTEGER PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+                    expires_at INTEGER NOT NULL
+                )
+            ''')
             await self.create_admins_table(db)
             await self.create_verification_sessions_table(db)
             await self.create_settings_table(db)
@@ -50,6 +56,11 @@ class DatabaseManager:
             await self.create_exemptions_table(db)
             await self.migrate_database(db)
             await db.commit()
+            # Load the snapshots before accepting the first update after a restart.
+            from database.live_settings import chat_settings
+            from database.rate_limit_settings import rate_settings
+            await chat_settings.load(db)
+            await rate_settings.load(db)
         logging.info("数据库初始化完成。")
 
     async def create_users_table(self, db):
