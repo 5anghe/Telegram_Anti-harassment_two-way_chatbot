@@ -1,10 +1,14 @@
 # 部署与维护
 
-[Docker Run](#docker-run) · [单文件 Compose](#单文件-compose) · [交互脚本](#交互脚本) · [仓库 `.env` Compose](#仓库-env-compose) · [源码 Compose](#源码-compose) · [Python venv](#python-venv) · [1Panel](#1panel) · [自动更新](#自动更新) · [备份与回滚](#备份与回滚) · [迁移](#迁移) · [发布说明](#ghcr-发布)
+第一次安装可以先看[首页的快速部署](../README.md#快速部署)。已经装好了，按你想做的事往下找。
 
-所有命令都在 Linux 上执行。同一个 Bot Token 只运行一个长轮询实例。切换方案时，先停止旧进程，再启动新实例。存有用户状态的 SQLite 数据库也应只由这一实例使用。
+- **换一种安装方式**　[Docker Run](#docker-run) · [单文件 Compose](#单文件-compose) · [交互脚本](#交互脚本) · [仓库 `.env` Compose](#仓库-env-compose) · [源码 Compose](#源码-compose) · [Python venv](#python-venv) · [1Panel](#1panel)
+- **改设置或更新**　[修改配置后重载](#修改配置后重载) · [配置 Turnstile](#配置-turnstile) · [自动更新](#自动更新) · [镜像版本](#镜像版本) · [发布说明](#ghcr-发布)
+- **迁移或恢复**　[备份与回滚](#备份与回滚) · [换服务器](#迁移) · [保留旧话题](#首次升级话题管理) · [常见部署故障](#常见部署故障)
 
-三种快速部署都将宿主机的数据目录挂载到 `/app/data`。默认 `DATABASE_PATH=./data/bot.db`，即宿主机数据目录下的 `bot.db`。自定义数据库路径也应位于持久化挂载内。验证会话和待转发队列存在内存中，重启后可能要用户重新发送消息。
+下面的命令在 Linux 上运行。切换安装方式前，先停掉旧机器人。同一个 Token 同时只能有一个机器人收消息，同一份数据库也只给它用。
+
+首页三种安装方式都把服务器上的数据目录挂载到容器的 `/app/data`，数据库默认是里面的 `bot.db`。如果改过 `DATABASE_PATH`，请确保新位置也在挂载目录里。正在进行的验证和还没转发的消息只保存在内存里，重启后可能需要用户重发。
 
 ## 镜像版本
 
@@ -99,7 +103,7 @@ docker pull "$image"
 
 ### Docker Run 使用环境文件与 Turnstile
 
-如需用 `--env-file` 维护配置，从[环境文件示例](../.env.example)创建 `.env` 并填写实际值。保持简单的 `KEY=VALUE` 格式，值两侧不加引号。下面的命令同时示范 Turnstile 的回环端口映射，容器内固定监听 `8080`。启用 Turnstile 还需将相关配置填入 `.env`，并配置 HTTPS 代理。[接入 Turnstile](../README.md#接入-turnstile)
+如需用 `--env-file` 维护配置，从[环境文件示例](../.env.example)创建 `.env` 并填写实际值。保持简单的 `KEY=VALUE` 格式，值两侧不加引号。下面的命令同时示范 Turnstile 的回环端口映射，容器内固定监听 `8080`。启用 Turnstile 还需将相关配置填入 `.env`，并配置 HTTPS 代理。[接入 Turnstile](#配置-turnstile)
 
 ```bash
 tag=latest
@@ -118,7 +122,7 @@ docker run -d --name TG-Antiharassment-Bot --restart unless-stopped \
 
 使用 [README 的单文件示例](../README.md#单文件-compose)。修改三项 Telegram 配置时，在原目录编辑 `docker-compose.yml` 中的 `environment` 后执行 `docker compose up -d`。更新时执行 `docker compose up -d --pull always`。服务名、容器名 `TG-Antiharassment-Bot` 和 `./data:/app/data` 挂载请沿用原值。
 
-单文件编排直接在 `environment` 维护配置。若自行加了 `env_file`，显式写在 `environment` 的同名变量优先，即使写成了空值。已有 `.env` 编排请继续按下文更新，避免用单文件示例覆盖原编排。启用 Turnstile 可在 `environment` 追加相关变量，并参照[仓库编排](../docker-compose.yml)加入回环端口映射。[接入 Turnstile](../README.md#接入-turnstile)
+单文件编排直接在 `environment` 维护配置。若自行加了 `env_file`，显式写在 `environment` 的同名变量优先，即使写成了空值。已有 `.env` 编排请继续按下文更新，避免用单文件示例覆盖原编排。启用 Turnstile 可在 `environment` 追加相关变量，并参照[仓库编排](../docker-compose.yml)加入回环端口映射。[接入 Turnstile](#配置-turnstile)
 
 ## 交互脚本
 
@@ -199,7 +203,7 @@ docker compose up -d
 docker compose ps
 ```
 
-以后在同一目录修改 `.env` 后执行 `docker compose up -d --force-recreate`，更新镜像用 `docker compose up -d --pull always`。原编排用 `env_file: .env` 将配置传给容器。之后继续在 `.env` 维护三项值，避免在 `environment` 中写入同名变量覆盖它们。`BOT_IMAGE_TAG` 和 `TURNSTILE_BIND_PORT` 同时用于 Compose 文件插值，若在 Shell 导出了同名变量，插值时优先用 Shell 的值。可按需[固定镜像版本](#镜像版本)或[接入 Turnstile](../README.md#接入-turnstile)。
+以后在同一目录修改 `.env` 后执行 `docker compose up -d --force-recreate`，更新镜像用 `docker compose up -d --pull always`。原编排用 `env_file: .env` 将配置传给容器。之后继续在 `.env` 维护三项值，避免在 `environment` 中写入同名变量覆盖它们。`BOT_IMAGE_TAG` 和 `TURNSTILE_BIND_PORT` 同时用于 Compose 文件插值，若在 Shell 导出了同名变量，插值时优先用 Shell 的值。可按需[固定镜像版本](#镜像版本)或[接入 Turnstile](#配置-turnstile)。
 
 ## 源码 Compose
 
@@ -249,9 +253,71 @@ git pull --ff-only &&
 
 1. 在服务器终端执行[仓库 `.env` Compose](#仓库-env-compose)的下载和配置步骤。用 `pwd` 记下部署目录的绝对路径。
 2. 在 1Panel 的「容器 → 编排」创建编排，选「路径选择」并指定该目录的 `docker-compose.yml`。确认环境变量栏已从同目录的 `.env` 载入，并保留现有值。核对 `./data` 的持久化路径后启动。
-3. 在编排详情检查运行状态与日志。启用 Turnstile 时，用面板管理 HTTPS 反代，按[接入 Turnstile](../README.md#接入-turnstile)配置验证接口。OpenResty 如果运行于容器内，使用代理可达的同网络服务地址，容器内的 `127.0.0.1` 指向代理自身。
+3. 在编排详情检查运行状态与日志。启用 Turnstile 时，用面板管理 HTTPS 反代，按[接入 Turnstile](#配置-turnstile)配置验证接口。OpenResty 如果运行于容器内，使用代理可达的同网络服务地址，容器内的 `127.0.0.1` 指向代理自身。
 
 在编排目录执行 `docker compose up -d --pull always` 可更新镜像。回滚时先设回[已记录的镜像标签](#镜像版本)，再执行同一命令。若 1Panel 的项目名称与目录名不同，在命令中加同样的项目名，例如 `docker compose -p 面板中的编排名 up -d --pull always`。若面板版本没有「路径选择」，可在终端启动原编排，再在 1Panel 查看该项目。始终使用同一项目名与数据目录。
+
+## 配置 Turnstile
+
+如果用[本地题库](../README.md#试着收发一条消息)，用户在聊天里答题就行。想让用户点开网页完成验证，可以用 Cloudflare Turnstile。机器人自带验证页，你需要给它配一个能从公网访问的 HTTPS 地址。
+
+### 申请密钥
+
+假设你已经有一个网站 `https://www.example.com`，打算把验证页放在 `https://www.example.com/verify`。在 [Cloudflare Turnstile 控制台](https://developers.cloudflare.com/turnstile/get-started/widget-management/dashboard/)新建一个小组件，主机名填 `www.example.com`。实际使用时，换成你自己的域名，注意有没有 `www`。
+
+记下 Cloudflare 给你的 Site Key 和 Secret Key。Secret Key 只填到服务器上。验证地址必须以 `/verify` 结尾，请勿在后面加斜杠或参数。
+
+### 把验证地址和密钥填给机器人
+
+根据当初的安装方式选一项。下面都假设服务器上的 `8080` 端口可用。
+
+- **交互脚本**里选 `10 配置 Turnstile`，按提示填写验证地址、Site Key 和 Secret Key。脚本会重建容器。如果部署时换过端口，后面的代理地址也要跟着改。
+- **仓库 Compose、源码 Compose 或 Python** 用户把下面三项写进 `.env`，再[让配置生效](#修改配置后重载)。需要换端口时，在 `.env` 中设置 `TURNSTILE_BIND_PORT`。用仓库的 Compose 时，这个值只改服务器上的端口，容器内仍用 `8080`。
+- **Docker Run** 用户把这三项和原来的 Telegram 配置放进同一个 `.env`，按[示例](#docker-run-使用环境文件与-turnstile)映射端口，再[替换原容器](#更新或替换-docker-run-容器)，沿用原数据目录。
+
+```dotenv
+TURNSTILE_WEBAPP_URL=https://www.example.com/verify
+TURNSTILE_SITE_KEY=填入你的站点密钥
+TURNSTILE_SECRET_KEY=填入你的服务端密钥
+```
+
+如果用的是首页的**单文件 Compose**，在原有的 `environment` 下加四行，再把 `ports` 加在和 `environment` 同一级的位置。其他设置和 `volumes` 保留。保存后，在原目录运行 `docker compose up -d`。
+
+```yaml
+    environment:
+      # 保留原有的 Token、管理员 ID、群 ID 和 AI 设置，在下面追加
+      TURNSTILE_WEBAPP_URL: "https://www.example.com/verify"
+      TURNSTILE_SITE_KEY: "填入你的站点密钥"
+      TURNSTILE_SECRET_KEY: "填入你的服务端密钥"
+      TURNSTILE_BIND_HOST: "0.0.0.0"
+    ports:
+      - "127.0.0.1:8080:8080"
+```
+
+### 让网站把验证请求转给机器人
+
+如果 Nginx 或 OpenResty 可以访问同一台服务器的 `127.0.0.1`，在这个网站原有的 HTTPS `server` 块里加下面两条规则。只处理验证页和它的脚本，保留网站首页的配置。如果代理和机器人分别运行在独立网络的容器里，请换成代理能访问的服务地址。
+
+```nginx
+location = /verify {
+    access_log off;
+    proxy_pass http://127.0.0.1:8080;
+}
+
+location = /verify/app.js {
+    proxy_pass http://127.0.0.1:8080;
+}
+```
+
+检查配置并重载代理。代理和 CDN 都要保留网址里的查询参数，允许 `GET /verify`、`POST /verify` 和 `GET /verify/app.js`，并对这两条路径关闭缓存。
+
+### 在 Telegram 里试一次
+
+管理员私聊机器人发送 `/panel`，打开「人机验证管理」，开启 Turnstile 并移到第一位。可以把本地题库留在第二位备用。
+
+用一个还没通过验证的账号私聊机器人，发条消息，点最新的验证按钮。完成后，去管理群看看刚才的消息有没有送到。**直接在浏览器里打开网址只能检查网页能不能访问。** 机器人还需要核对 Telegram 提供的登录信息，并通过 [Cloudflare Siteverify](https://developers.cloudflare.com/turnstile/get-started/server-side-validation/) 确认验证结果、域名和本次请求相符。
+
+如果一直显示「正在加载」，先确认手机能访问 Telegram 和 Cloudflare 的脚本，再检查 HTTPS 证书、允许的主机名、两条代理规则和缓存设置。
 
 ## 自动更新
 
@@ -317,11 +383,19 @@ sqlite3 -readonly "$backup_dir/bot.db" 'PRAGMA quick_check;'
 
 ### 首次升级话题管理
 
-首次启动新版时，机器人会自动增量迁移 SQLite。旧库 `users.thread_id` 只有话题 ID。若有与该用户和话题匹配的消息映射，使用映射记载的论坛群。跨群含混或多个用户争用同一话题时，保留旧记录并停用有冲突的路由。
+旧版有些记录只记了话题 ID，没记它在哪个群。不同群里可能有相同的话题 ID。新版第一次启动时，会先根据以往的消息记录查找原来的群。能确认群和用户的，就自动接着用。
 
-若已核实旧绑定来自同一个原论坛，在**首次启动新版之前**设置 `LEGACY_FORUM_GROUP_ID` 为原管理群的实际负数 ID。按原部署方式加到 `.env`、Compose 的 `environment` 或 Docker Run 的 `-e` 参数。此值用于补齐缺少匹配映射、归属唯一且没有别群映射证据的旧绑定。仅设置 `FORUM_GROUP_ID` 时，缺少可靠群归属的旧记录需要管理员用 `/topics 用户ID` 查询，并在核对过的目标话题里用 `/bind 用户ID` 恢复。
+**如果你一直只用同一个管理群**，先[备份数据库](#备份与回滚)，再在第一次启动新版前加上 `LEGACY_FORUM_GROUP_ID`。填原管理群的 ID，保留负号。这样，哪怕部分用户的消息记录已经不在了，机器人也能找回归属明确的话题。
 
-迁移成功后可移除 `LEGACY_FORUM_GROUP_ID`。以后修改该值或换群都不会重新导入。已确立归属的旧群话题留在历史里，新消息按新群绑定处理。
+| 你用的配置方式 | 加在哪里 |
+| --- | --- |
+| `.env` 文件 | 另起一行写 `LEGACY_FORUM_GROUP_ID=-1001234567890` |
+| 单文件 Compose | 在 `environment` 下加 `LEGACY_FORUM_GROUP_ID: "-1001234567890"` |
+| Docker Run | 在镜像名前加 `-e LEGACY_FORUM_GROUP_ID=-1001234567890` |
+
+把示例数字换成原群的实际 ID。`FORUM_GROUP_ID` 仍然填今后收消息的群。迁移成功后就可以删掉 `LEGACY_FORUM_GROUP_ID`，之后再改它不会重新导入。
+
+**如果用过多个群，拿不准旧话题属于哪个群**，请留空 `LEGACY_FORUM_GROUP_ID`。遇到群不明确，或者同一话题对应了多个人，机器人会保留旧记录，暂停向有冲突的话题转发。先用 `/topics 用户ID` 看历史，再核对话题里的聊天内容，确认无误后按[话题管理](../README.md#话题管理)操作。
 
 ## GHCR 发布
 
@@ -337,5 +411,5 @@ sqlite3 -readonly "$backup_dir/bot.db" 'PRAGMA quick_check;'
 - **出现 no matching manifest**。检查系统是 Linux amd64 或 arm64，并确认当前标签的 manifest 包含该架构。
 - **机器人报 Conflict / getUpdates**。停止使用同一 Bot Token 的其他容器或 Python 进程，再检查本实例。
 - **更新后出现空数据库**。核对项目的实际目录、绑定挂载、`DATABASE_PATH` 和 `bot.db` 权限。1Panel 或从不同目录运行 Compose 时，尤其要核对是否启动了另一份数据目录。
-- **本地验证接口无法访问**。Turnstile 完整配置后才会启动网页服务。检查 `127.0.0.1` 上使用的宿主机端口、反代和两条验证路径。[接入 Turnstile](../README.md#接入-turnstile)
+- **本地验证接口无法访问**。填好 Turnstile 的网址和两把密钥后，机器人才会启动网页服务。按[配置 Turnstile](#配置-turnstile)检查端口、代理规则和域名。
 - **查看日志**。用 `docker compose logs --tail=80`、带 `-f docker-compose.source.yml` 的 Compose 命令、`docker logs --tail=80 TG-Antiharassment-Bot`，或 1Panel 日志页。分享前移除 Token、密钥和用户信息。
