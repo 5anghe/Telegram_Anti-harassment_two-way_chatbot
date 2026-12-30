@@ -4,7 +4,7 @@
 
 机器人支持文字、图片、视频、语音、文件和相册等消息。它会保存两侧的消息对应关系，尽量保留引用回复，并同步 Telegram 允许编辑的内容。
 
-[快速部署](#快速部署) · [管理面板](#管理面板) · [接入 Turnstile](#接入-turnstile) · [接入 AI](#接入-ai) · [命令速查](#命令速查) · [更新与备份](#更新与备份)
+[快速部署](#快速部署) · [管理面板](#管理面板) · [接入 Turnstile](#接入-turnstile) · [接入 AI](#接入-ai) · [命令速查](#命令速查) · [更新与备份](#更新与备份) · [致谢](#致谢)
 
 ## 快速部署
 
@@ -218,6 +218,12 @@ python bot.py
 | 验证页提示失效或一直加载 | 从最新的私聊按钮重试。核对域名、HTTPS 证书、两条代理路径和 Cloudflare 主机名，确认手机能访问 Telegram 和 Cloudflare 脚本 |
 
 排查时可以在服务器上运行 `docker compose logs --tail=80`。日志可能含有 Bot Token 和用户信息，请先脱敏再分享。不要提交 `.env`、数据库或备份。
+
+## 致谢
+
+本项目基于 [Hamster-Prime/Telegram_Anti-harassment_two-way_chatbot](https://github.com/Hamster-Prime/Telegram_Anti-harassment_two-way_chatbot) 开发，现由本仓库独立维护。
+
+感谢原作者 Sanite&Ava 和上游项目的所有贡献者。你们在双向消息转发、群组话题管理和防骚扰机制上的工作，为本项目打下了基础。
 
 ## 许可证
 
