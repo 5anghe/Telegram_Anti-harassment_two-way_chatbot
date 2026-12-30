@@ -4,68 +4,130 @@
 
 机器人支持文字、图片、视频、语音、文件和相册等消息。它会保存两侧的消息对应关系，尽量保留引用回复，并同步 Telegram 允许编辑的内容。
 
-[快速部署](#快速部署) · [其他部署方式](#其他部署方式) · [更新与备份](#更新与备份) · [接入 Turnstile](#接入-turnstile) · [接入 AI](#接入-ai) · [管理面板](#管理面板) · [话题管理](#话题管理) · [命令速查](#命令速查) · [常见问题](#常见问题) · [致谢](#致谢)
+防骚扰功能包括首次人机验证、限流和封禁。管理员可在 Telegram 内管理话题、黑名单和豁免名单，也可接入 AI 内容审查、出题和自动回复。
+
+[快速部署](#快速部署) · [获取 ID](#获取-id) · [更新与备份](#更新与备份) · [修改三项配置](#修改三项配置) · [其他部署方式](#其他部署方式) · [接入 Turnstile](#接入-turnstile) · [接入 AI](#接入-ai) · [管理面板](#管理面板) · [话题管理](#话题管理) · [命令速查](#命令速查) · [常见问题](#常见问题) · [致谢](#致谢)
 
 ## 快速部署
 
-推荐使用 GHCR 预构建镜像，支持 Linux amd64 和 arm64。在 Linux 安装 Docker、Docker Compose v2 和 curl，即可用两个配置文件部署。机器人通过长轮询收消息。本地题库模式只需访问 Telegram Bot API，无需域名、公网入站端口或 AI 密钥。同一个 Bot Token 只能运行一个长轮询实例。
+在 Linux 上从下面三种方式中选一种。预构建镜像支持 amd64 和 arm64。机器人通过长轮询收消息，同一个 Bot Token 只能运行一个实例。本地题库只需访问 Telegram Bot API，无需域名、公网入站端口或 AI 密钥。已有部署请先查看[迁移](docs/deployment.md#迁移)。
 
-> 如果 GHCR 提示 `denied` 或 `403`，请先检查[镜像可见性](docs/deployment.md#ghcr-发布)。也可以直接用[源码 Compose](docs/deployment.md#源码-compose)构建，无需登录 GHCR。
+| 想怎么部署 | 推荐入口 | 日后维护 |
+| --- | --- | --- |
+| 跟着中文菜单填写三项配置 | [交互脚本](#交互脚本) | 用同一个脚本改配置、备份和回滚 |
+| 用一个文件保存配置 | [单文件 Compose](#单文件-compose) | 编辑 YAML 后执行 `docker compose up -d` |
+| 直接运行 Docker 命令 | [Docker Run](#docker-run) | 保留数据挂载，替换容器 |
 
-### 1. 准备机器人和管理群
+### 准备机器人和管理群
 
-1. 在 [@BotFather](https://t.me/BotFather) 发送 `/newbot` 创建机器人，存好 Bot Token。
-2. 新建私密超级群并开启「话题」。把机器人设为管理员，授予管理话题和发送消息的权限。可授予删除消息权限，方便撤回消息映射保存失败的转发副本。
-3. 准备管理群和管理员个人的数字 ID。暂时不知道 ID 时，可先按下面的说明启动。
+1. 在 [@BotFather](https://t.me/BotFather) 发送 `/newbot` 创建机器人，保存 Bot Token。
+2. 新建私密超级群并开启「话题」。将机器人设为管理员，授予管理话题和发送消息的权限。删除消息权限可用于撤回转发失败的副本。
+3. 准备群的数字 ID 和管理员的个人数字 ID。还不知道 ID 时，按[获取 ID](#获取-id)操作。
 
-管理群成员能看到用户来信和用户信息卡。请只邀请可信成员。管理员在主话题发送的普通消息会传给用户，内部讨论请另开话题。
+管理群成员能看到来信和用户信息卡，请只邀请可信成员。管理员在用户主话题中发送的普通消息会转给该用户，内部讨论请另开话题。
 
-### 2. 下载配置并启动
+### Docker Run
 
-在新目录执行以下命令。已有机器人请先查看[迁移](docs/deployment.md#迁移)，沿用正确的数据库。
+装好 Docker 后，在新目录启动容器。替换命令中的示例 ID，群 ID 保留负号，多个管理员 ID 用英文逗号分隔。按提示粘贴 Token，输入不会回显，也不会写入常规 Bash 命令历史。
 
 ```bash
-mkdir -p telegram-chatbot/data
-cd telegram-chatbot
-umask 077
-base=https://raw.githubusercontent.com/5anghe/Telegram_Anti-harassment_two-way_chatbot/main
-curl -fsSL "$base/docker-compose.yml" -o docker-compose.yml &&
-curl -fsSL "$base/.env.example" -o .env.example &&
-cp -n .env.example .env && chmod 600 .env
-nano .env
-```
-
-在 `.env` 填写以下三项，示例的其他默认值可用于本地题库。文件内的 Token 与密钥只保存在服务器上。
-
-```dotenv
-BOT_TOKEN=替换为机器人的令牌
-FORUM_GROUP_ID=-1001234567890
-ADMIN_IDS=123456789,987654321
+mkdir -p telegram-chatbot-run/data && cd telegram-chatbot-run
 ```
 
 ```bash
-docker compose pull && docker compose up -d
-docker compose ps
+(
+  read -rsp 'Bot Token ' bot_token && printf '\n' &&
+  docker run -d --name TG-Antiharassment-Bot --restart unless-stopped \
+    -e BOT_TOKEN="$bot_token" \
+    -e ADMIN_IDS="123456789,987654321" \
+    -e FORUM_GROUP_ID="-1001234567890" \
+    -e ENABLE_AI_FILTER=false \
+    --mount "type=bind,source=$PWD/data,target=/app/data" \
+    ghcr.io/5anghe/tg-antiharassment-bot:latest
+)
 ```
 
-**获取 ID**　暂时不知道数字 ID 时，填好 Bot Token，将 `FORUM_GROUP_ID` 和 `ADMIN_IDS` 留空启动。在管理群发送 `/getid` 获取群 ID 和发信人的 ID。其他管理员可私聊机器人获取自己的 ID。填回 `.env`，保留群 ID 的负号，用英文逗号分隔个人 ID，然后执行 `docker compose up -d --force-recreate`。
+### 单文件 Compose
 
-### 3. 启用本地题库并试发消息
+装好 Docker Compose v2 后，在新目录保存以下 `docker-compose.yml`。把三项示例值换成实际值，保留引号。
 
-> 新数据库默认只启用 Turnstile。尚未配置 Turnstile 时，请先在面板启用本地题库。
+```yaml
+services:
+  TG-Antiharassment-Bot:
+    container_name: TG-Antiharassment-Bot
+    image: ghcr.io/5anghe/tg-antiharassment-bot:latest
+    restart: unless-stopped
+    environment:
+      BOT_TOKEN: "替换为机器人的令牌"
+      ADMIN_IDS: "123456789,987654321"
+      FORUM_GROUP_ID: "-1001234567890"
+      ENABLE_AI_FILTER: "false"
+    volumes:
+      - ./data:/app/data
+```
 
-1. 管理员私聊机器人发送 `/panel`，进入「人机验证管理」，开启「本地题库」并关闭「Turnstile」。
-2. 用未验证账号私聊机器人。`/start` 会显示欢迎语，发一条普通消息即可触发验证。
-3. 答对后检查管理群是否收到用户信息卡及原消息。管理员用个人账号在主话题回复，确认用户收到了消息。
+在该目录启动。此文件含 Token，请仅供部署账号读取。
+
+```bash
+chmod 600 docker-compose.yml && docker compose up -d
+```
+
+Docker Run 和单文件 Compose 都显式关闭 AI 审查，因为代码缺省值为 `true`。已有数据库的审查开关以面板中保存的设置为准。
+
+### 交互脚本
+
+在 Linux 上准备 Bash、Python 3.8+、`curl` 和支持 `config --no-env-resolution` 的 Docker Compose v2。运行脚本后选 `1 安装`，填写 Bot Token、管理员 ID 和群 ID。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/5anghe/Telegram_Anti-harassment_two-way_chatbot/main/tgbot.sh -o tgbot.sh && bash tgbot.sh
+```
+
+默认部署在 `$HOME/tg-bot-data`，宿主机使用 `127.0.0.1:8080`。若端口已占用，首次安装前可在运行命令的终端执行 `export TURNSTILE_BIND_PORT=18080`。已有 Docker Run 或单文件 Compose 请继续用原方式维护。
+
+以后在脚本所在目录运行 `bash tgbot.sh` 即可再次进入菜单。选 `2` 更新镜像，选 `7`、`8`、`9` 分别修改 Token、管理员 ID 和管理群 ID。详见[完整菜单、快捷命令及备份回滚](docs/deployment.md#交互脚本)。
+
+### 获取 ID
+
+暂时不知道 ID 时，可先用 Docker Run 或单文件 Compose 将 `ADMIN_IDS` 和 `FORUM_GROUP_ID` 都填为空值 `""`，只填 Token 启动。在管理群发送 `/getid` 获取群 ID 和发送者的个人 ID。其他管理员也可私聊机器人发送 `/getid` 获取自己的 ID。填回 ID 后按[修改三项配置](#修改三项配置)重建。如果是为交互脚本临时启动的容器，记下 ID 后先停止并移除临时容器，再运行脚本安装。
+
+### 启用本地题库并试发消息
+
+1. 新数据库默认只启用 Turnstile。管理员私聊机器人发送 `/panel`，进入「人机验证管理」，开启「本地题库」并关闭「Turnstile」。
+2. 用未验证账号私聊机器人。`/start` 会显示欢迎语，发送一条普通消息即可触发验证。
+3. 答对后检查管理群是否收到用户信息卡及原消息。管理员用个人账号在主话题回复，确认用户收到消息。
+
+## 更新与备份
+
+更新前[备份 SQLite 和当前配置](docs/deployment.md#备份与回滚)，并记录当前镜像版本或源码提交。沿用原部署目录和 `data` 挂载。
+
+| 部署方式 | 更新方法 |
+| --- | --- |
+| Docker Run | [拉取镜像后替换容器](docs/deployment.md#更新或替换-docker-run-容器) |
+| 单文件 Compose | 在原目录执行 `docker compose up -d --pull always` |
+| 交互脚本 | 在菜单选择 `2 更新` |
+| 其他方式 | 见[仓库 `.env` Compose](docs/deployment.md#仓库-env-compose)、[源码 Compose](docs/deployment.md#源码-compose)、[Python venv](docs/deployment.md#python-venv)或 [1Panel](docs/deployment.md#1panel) |
+
+首次升级话题管理时，如需继承已核实原论坛的无映射旧绑定，请在首次启动前设置 `LEGACY_FORUM_GROUP_ID`。[首次升级话题管理](docs/deployment.md#首次升级话题管理)
+
+## 修改三项配置
+
+修改 `BOT_TOKEN` 时使用 BotFather 发放的有效令牌。若换用另一个机器人，先把它加到管理群并授予权限。修改 `ADMIN_IDS` 时填写个人数字 ID，用英文逗号分隔。换 `FORUM_GROUP_ID` 前，先在新群开启话题并授予机器人管理权限。新消息将按新群路由，旧群话题保留在历史里。
+
+| 部署方式 | 在哪里改，如何生效 |
+| --- | --- |
+| Docker Run | [查回原数据目录，用新的 `-e` 参数替换容器](docs/deployment.md#更新或替换-docker-run-容器) |
+| 单文件 Compose | 改原 `docker-compose.yml` 的 `environment`，保存后在同一目录执行 `docker compose up -d` |
+| 交互脚本 | 菜单 `7 换 BOT_TOKEN`、`8 修改 ADMIN_IDS`、`9 换 FORUM_GROUP_ID` |
+| 仓库 `.env` Compose、源码等 | 改原 `.env`，再[按部署方式重载](docs/deployment.md#修改配置后重载) |
 
 ## 其他部署方式
 
-- [GHCR 镜像 Compose](#快速部署)适合常规部署，只需配置文件。
-- [docker run](docs/deployment.md#docker-run)适合直接管理单个容器。
-- [源码 Compose](docs/deployment.md#源码-compose)适合本地修改代码后构建。
-- [Python venv](docs/deployment.md#python-venv)可在 Linux 手动运行。
-- [1Panel](docs/deployment.md#1panel)可通过容器编排管理相同的 GHCR 镜像。
-- [可选 Watchtower](watchtower/README.md)跟踪公开的 `latest`，需要显式启用。
+- [仓库 `.env` Compose](docs/deployment.md#仓库-env-compose) 分开保存配置和编排，便于接入 Turnstile 或固定镜像版本。单文件 Compose 用户请继续在原文件维护配置。
+- [源码 Compose](docs/deployment.md#源码-compose) 可构建本地修改后的代码，也可在无法拉取 GHCR 镜像时使用。
+- [Python venv](docs/deployment.md#python-venv) 可在 Linux 手动运行。
+- [1Panel](docs/deployment.md#1panel) 可用容器编排管理 GHCR 镜像。
+- [可选 Watchtower](watchtower/README.md) 跟踪公开的 `latest`，需要显式启用。
+- [指定镜像版本](docs/deployment.md#镜像版本) · [备份与回滚](docs/deployment.md#备份与回滚) · [迁移](docs/deployment.md#迁移) · [GHCR 镜像可见性](docs/deployment.md#ghcr-发布)
 
 ## 管理面板
 
@@ -117,7 +179,7 @@ docker compose ps
 机器人进程内置验证网页和校验接口，无需单独部署前端。已有 HTTPS 网站可以保留原首页，只把两个路径转发给机器人。
 
 1. 在 [Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/get-started/widget-management/dashboard/) 创建小组件，将实际访问的主机名加入允许列表。例如，验证地址为 `https://bot.example.com/verify` 时，填写 `bot.example.com`。
-2. 在 `.env` 填写以下配置。网址必须使用 HTTPS，路径固定为 `/verify`，不要添加末尾斜杠、查询参数或片段。Secret Key 只保存在服务端。
+2. 按自己的部署方式填写以下配置。交互脚本用菜单 `10 配置 Turnstile`，单文件 Compose 将值写到 `environment`，Docker Run 通过 `-e` 或原 `--env-file` 传入，仓库编排和源码部署改 `.env`。网址使用 HTTPS，路径固定为 `/verify`，请省略末尾斜杠、查询参数和片段。Secret Key 只保存在服务端。
 
 ```dotenv
 TURNSTILE_WEBAPP_URL=https://bot.example.com/verify
@@ -126,7 +188,7 @@ TURNSTILE_SECRET_KEY=替换为服务端密钥
 TURNSTILE_BIND_PORT=8080
 ```
 
-3. 按[部署方式重载配置](docs/deployment.md#修改配置后重载)。Compose 中 `TURNSTILE_BIND_PORT` 设置宿主机回环端口，容器内固定使用 `8080`。用 `docker run` 时改对应的 `-p` 端口。用 venv 时该变量直接设置进程监听端口。同步修改下方代理端口。
+3. 按[部署方式重载配置](docs/deployment.md#修改配置后重载)。仓库 Compose 用 `.env` 中的 `TURNSTILE_BIND_PORT` 设置宿主机回环端口，容器内固定使用 `8080`。单文件 Compose 在 `environment` 加入 `TURNSTILE_BIND_HOST: "0.0.0.0"`，并在 `ports` 加入 `"127.0.0.1:8080:8080"`。用 Docker Run 时按[端口示例](docs/deployment.md#docker-run-使用环境文件与-turnstile)添加参数。用 venv 时，`TURNSTILE_BIND_PORT` 直接设置进程监听端口。若调整宿主机端口，请同步修改下方代理端口。
 4. 在该域名现有的 Nginx 或 OpenResty HTTPS `server` 块中加入以下规则。示例假定代理能直接访问宿主机回环地址。使用独立容器网络时，请改用代理可达的机器人服务地址。
 
 ```nginx
@@ -147,7 +209,7 @@ location = /verify/app.js {
 
 ## 接入 AI
 
-在 `.env` 配置要使用的提供商。使用 Gemini 时填写 `GEMINI_API_KEY`，使用 OpenAI 时填写 `OPENAI_API_KEY`。需要自定义接口地址时，分别设置 `GEMINI_BASE_URL` 或 `OPENAI_BASE_URL`。修改后按[部署方式重载配置](docs/deployment.md#修改配置后重载)，再进入「AI 模型设置」选择提供商和可用模型。新数据库默认选择 Gemini。
+按[部署方式](docs/deployment.md#修改配置后重载)填写所选服务的密钥。使用 Gemini 时填写 `GEMINI_API_KEY`，使用 OpenAI 时填写 `OPENAI_API_KEY`。需要自定义接口地址时，分别设置 `GEMINI_BASE_URL` 或 `OPENAI_BASE_URL`。交互脚本可用菜单 `11 配置 AI 接口`。配置生效后，进入「AI 模型设置」选择提供商和可用模型。新数据库默认选择 Gemini。
 
 三项功能可以独立开关。
 
@@ -188,25 +250,6 @@ location = /verify/app.js {
 | `/topics 123456789` | 在管理群查看该用户的话题历史，可选择保留或关闭旧话题 |
 | `/bind 123456789` | 在目标话题发起绑定确认，恢复或切换该用户的主话题 |
 
-## 更新与备份
-
-升级前请[备份 SQLite 和 .env](docs/deployment.md#备份与回滚)，并记录当前镜像 SHA 标签或源码提交。回到原部署目录，选用与安装方式对应的更新命令。
-
-**GHCR 镜像 Compose**
-
-```bash
-docker compose pull && docker compose up -d
-```
-
-**源码 Compose**
-
-```bash
-git pull --ff-only && docker compose -f docker-compose.source.yml up -d --build
-```
-
-默认镜像标签是 `latest`。可在 `.env` 设置 `BOT_IMAGE_TAG` 为已发布的版本号或 `sha-<完整提交哈希>`，再执行 GHCR 更新命令。首次升级话题管理时，如需继承已核实原论坛的无映射旧绑定，首次启动前配置 `LEGACY_FORUM_GROUP_ID`。[首次升级话题管理](docs/deployment.md#首次升级话题管理)
-
-[指定镜像版本](docs/deployment.md#镜像版本) · [备份与回滚](docs/deployment.md#备份与回滚) · [迁移](docs/deployment.md#迁移) · [首次 GHCR 发布与包可见性](docs/deployment.md#ghcr-发布)
 
 ## 本地开发
 
@@ -216,7 +259,7 @@ git pull --ff-only && docker compose -f docker-compose.source.yml up -d --build
 
 | 现象 | 检查方法 |
 | --- | --- |
-| `/getid` 可用，但 `/panel` 没有响应 | 检查群 ID 和管理员 ID 是否都已填写，修改 `.env` 后重建容器 |
+| `/getid` 可用，但 `/panel` 没有响应 | 检查群 ID 和当前账号的管理员 ID，按[部署方式修改配置](#修改三项配置) |
 | 验证通过后群里没有新话题 | 确认群已开启话题，机器人有管理话题的权限，`FORUM_GROUP_ID` 指向该群 |
 | 管理员回复没有到达用户 | 用 `/topics 用户ID` 核对主话题。确认发送者的个人 ID 在 `ADMIN_IDS` 中，且未使用匿名身份 |
 | 验证页提示失效或一直加载 | 从最新的私聊按钮重试。核对域名、HTTPS 证书、两条代理路径和 Cloudflare 主机名，确认手机能访问 Telegram 和 Cloudflare 脚本 |

@@ -1,10 +1,10 @@
 # 部署与维护
 
-[GHCR Compose](../README.md#快速部署) · [docker run](#docker-run) · [源码 Compose](#源码-compose) · [Python venv](#python-venv) · [1Panel](#1panel) · [Watchtower](../watchtower/README.md) · [备份与回滚](#备份与回滚) · [迁移](#迁移) · [发布说明](#ghcr-发布)
+[Docker Run](#docker-run) · [单文件 Compose](#单文件-compose) · [交互脚本](#交互脚本) · [仓库 `.env` Compose](#仓库-env-compose) · [源码 Compose](#源码-compose) · [Python venv](#python-venv) · [1Panel](#1panel) · [自动更新](#自动更新) · [备份与回滚](#备份与回滚) · [迁移](#迁移) · [发布说明](#ghcr-发布)
 
 所有命令都在 Linux 上执行。同一个 Bot Token 只运行一个长轮询实例。切换方案时，先停止旧进程，再启动新实例。存有用户状态的 SQLite 数据库也应只由这一实例使用。
 
-Docker 部署统一在部署目录保留 `.env` 和 `data/`。使用默认 `DATABASE_PATH=./data/bot.db` 时，容器中的 `/app/data/bot.db` 对应宿主机部署目录的 `data/bot.db`。有效的自定义数据库路径也需要在持久化挂载内。验证会话和待转发队列存在内存中，重启后可能要用户重新发送消息。
+三种快速部署都将宿主机的数据目录挂载到 `/app/data`。默认 `DATABASE_PATH=./data/bot.db`，即宿主机数据目录下的 `bot.db`。自定义数据库路径也应位于持久化挂载内。验证会话和待转发队列存在内存中，重启后可能要用户重新发送消息。
 
 ## 镜像版本
 
@@ -14,43 +14,96 @@ Docker 部署统一在部署目录保留 `.env` 和 `data/`。使用默认 `DATA
 - `v1.2.3` 这样的版本号用于选择已发布的版本。
 - `sha-<完整提交哈希>` 对应一次发布的提交，适合精确回滚。发布 job 的 Summary 会列出 SHA 标签和镜像索引 digest。
 
-GHCR Compose 和 1Panel 在部署目录的 `.env` 中修改 `BOT_IMAGE_TAG`，再执行以下命令。若用 Shell 导出过同名变量，Shell 的值优先，改用 `.env` 前执行 `unset BOT_IMAGE_TAG`。
-
-```bash
-docker compose pull && docker compose up -d
-```
+仓库 `.env` Compose 和 1Panel 可在 `.env` 中修改 `BOT_IMAGE_TAG`，再执行 `docker compose up -d --pull always`。如果当前 Shell 导出了同名变量，该值在 Compose 插值时优先，可先执行 `unset BOT_IMAGE_TAG`。单文件 Compose 改 `image:` 的标签，Docker Run 改 `docker run` 最后一项的镜像标签。
 
 ### 修改配置后重载
 
-面板里保存的设置会即时生效，重启后仍保存在 SQLite 中。`.env` 中的验证策略、内容审查和消息上限主要用于初始化，已有数据库以面板保存的设置为准。修改 Bot Token、论坛群、管理员或 Turnstile 配置后，按实际部署方式重启或重建。
+面板里保存的设置会即时生效，并保存在 SQLite 中。验证策略、内容审查和消息上限等环境变量主要用于初始化，已有数据库以面板保存的设置为准。修改 Token、管理员、论坛群或 Turnstile 配置后，按实际部署方式操作。
 
 | 部署方式 | 重载配置 |
 | --- | --- |
-| GHCR Compose / 1Panel | 在该编排的实际目录执行 `docker compose up -d --force-recreate` |
-| 源码 Compose | `docker compose -f docker-compose.source.yml up -d --force-recreate` |
-| docker run | 停止并移除旧容器，再执行下文的 `docker run` 命令 |
-| Python venv | 停止进程，再从原目录启动 `.venv/bin/python bot.py` |
+| 仓库 `.env` Compose / 1Panel | 改原 `.env`，在该编排的目录执行 `docker compose up -d --force-recreate` |
+| 单文件 Compose | 改原 `docker-compose.yml` 中的 `environment`，执行 `docker compose up -d` |
+| 交互脚本 | 用[对应菜单项](#交互脚本)修改配置 |
+| 源码 Compose | 改原 `.env`，执行 `docker compose -f docker-compose.source.yml up -d --force-recreate` |
+| Docker Run | [保留原挂载并替换容器](#更新或替换-docker-run-容器) |
+| Python venv | 改原 `.env`，停止进程，再从原目录运行 `.venv/bin/python bot.py` |
 
-## docker run
+## Docker Run
 
-准备一个目录。在该目录下载并编辑 `.env`，填写与[快速部署](../README.md#快速部署)相同的 Telegram 配置。`--env-file` 适合使用简单的 `KEY=VALUE` 行，值两侧无需引号。
+首次部署使用 [README 的 Docker Run 命令](../README.md#docker-run)。直接通过 `-e` 传入配置时，后续需用相同参数重建容器，`docker restart` 会继续使用旧配置。也可按下面的高级方式维护 `--env-file`。
+
+### 更新或替换 Docker Run 容器
+
+先[备份数据库](#备份与回滚)。即使忘记启动时在哪个目录，也可查询旧容器的 bind mount 路径。以下命令在同一个 Bash 会话执行。
 
 ```bash
-mkdir -p telegram-chatbot/data
-cd telegram-chatbot
-umask 077
-curl -fsSL https://raw.githubusercontent.com/5anghe/Telegram_Anti-harassment_two-way_chatbot/main/.env.example -o .env.example
-cp -n .env.example .env
-chmod 600 .env
-nano .env
+data_dir=$(docker inspect --type container --format '{{range .Mounts}}{{if and (eq .Type "bind") (eq .Destination "/app/data")}}{{.Source}}{{end}}{{end}}' TG-Antiharassment-Bot)
+printf '原数据目录 %s\n' "$data_dir"
 ```
 
-选择 `tag` 及宿主机端口 `host_port`。`docker run` 从命令行的 `tag` 选镜像。容器内 Turnstile 固定监听 8080，宿主机仅绑定回环。
+确认显示的是原数据所在目录，默认其中有 `bot.db`。如果路径为空或不是预期目录，先检查原部署的挂载和数据库位置。使用命名卷或其他挂载时，应保留实际的挂载参数。只改三项配置时，取旧容器的镜像 ID。
+
+```bash
+image=$(docker inspect --type container --format '{{.Image}}' TG-Antiharassment-Bot)
+```
+
+如果是更新镜像，用下列命令替代上一步，拉取成功后再继续。需要固定版本时，替换 `latest` 为已发布的标签。
+
+```bash
+image=ghcr.io/5anghe/tg-antiharassment-bot:latest
+docker pull "$image"
+```
+
+把示例 ID 换成实际值，按提示输入 Token。只改一项时，其余两项继续填原值。下面以快速部署的参数为例。如原部署另有端口、环境变量或挂载，也在新命令中保留。旧容器会停止并改名，留作回退。
+
+```bash
+(
+  name=TG-Antiharassment-Bot
+  previous=TG-Antiharassment-Bot-previous
+  if [[ -z $data_dir || ! -d $data_dir || -z $image ]]; then
+    printf '请先核对数据目录和目标镜像。\n' >&2
+    exit 1
+  fi
+  if docker container inspect "$previous" >/dev/null 2>&1; then
+    printf '已存在旧容器 %s，请先确认是否还需保留。\n' "$previous" >&2
+    exit 1
+  fi
+  read -rsp 'Bot Token ' bot_token && printf '\n' &&
+  docker stop "$name" && docker rename "$name" "$previous" &&
+  docker run -d --name "$name" --restart unless-stopped \
+    -e BOT_TOKEN="$bot_token" \
+    -e ADMIN_IDS="123456789,987654321" \
+    -e FORUM_GROUP_ID="-1001234567890" \
+    -e ENABLE_AI_FILTER=false \
+    --mount "type=bind,source=$data_dir,target=/app/data" \
+    "$image"
+)
+```
+
+新容器启动后，查看 `docker logs --tail=80 TG-Antiharassment-Bot`，并试发一条消息。需要回退时，先停掉新容器。如果升级改变了数据库，先按[备份与回滚](#备份与回滚)恢复与旧镜像匹配的 SQLite 快照。然后恢复旧容器名称并启动。旧 Token 若已在 BotFather 中作废，仍需为旧镜像配置有效 Token。
+
+```bash
+(
+  name=TG-Antiharassment-Bot
+  previous=TG-Antiharassment-Bot-previous
+  docker container inspect "$previous" >/dev/null || exit 1
+  if docker container inspect "$name" >/dev/null 2>&1; then
+    docker stop "$name" && docker rm "$name" || exit 1
+  fi
+  docker rename "$previous" "$name" && docker start "$name"
+)
+```
+
+确认新容器稳定且无需回退后，可用 `docker rm TG-Antiharassment-Bot-previous` 移除已停止的旧容器，宿主机绑定的数据目录会保留。
+
+### Docker Run 使用环境文件与 Turnstile
+
+如需用 `--env-file` 维护配置，从[环境文件示例](../.env.example)创建 `.env` 并填写实际值。保持简单的 `KEY=VALUE` 格式，值两侧不加引号。下面的命令同时示范 Turnstile 的回环端口映射，容器内固定监听 `8080`。启用 Turnstile 还需将相关配置填入 `.env`，并配置 HTTPS 代理。[接入 Turnstile](../README.md#接入-turnstile)
 
 ```bash
 tag=latest
 host_port=8080
-docker pull "ghcr.io/5anghe/tg-antiharassment-bot:$tag" &&
 docker run -d --name TG-Antiharassment-Bot --restart unless-stopped \
   --env-file .env \
   -e TURNSTILE_BIND_HOST=0.0.0.0 -e TURNSTILE_BIND_PORT=8080 \
@@ -59,13 +112,94 @@ docker run -d --name TG-Antiharassment-Bot --restart unless-stopped \
   "ghcr.io/5anghe/tg-antiharassment-bot:$tag"
 ```
 
-更新或回滚时，先[备份](#备份与回滚)。设置目标 `tag`，先拉取镜像，再停旧容器。然后保留所选标签，在同一目录用原挂载和端口重跑上面的 `docker run` 命令。单独执行 `docker restart` 仍会启动旧容器配置。
+启动前确认 `$PWD/data` 已存在。已有容器更改 `.env` 时，按上节保留原挂载并重建，将示例中的四项 `-e` 换成 `--env-file .env`，保留原端口和监听配置。
+
+## 单文件 Compose
+
+使用 [README 的单文件示例](../README.md#单文件-compose)。修改三项 Telegram 配置时，在原目录编辑 `docker-compose.yml` 中的 `environment` 后执行 `docker compose up -d`。更新时执行 `docker compose up -d --pull always`。服务名、容器名 `TG-Antiharassment-Bot` 和 `./data:/app/data` 挂载请沿用原值。
+
+单文件编排直接在 `environment` 维护配置。若自行加了 `env_file`，显式写在 `environment` 的同名变量优先，即使写成了空值。已有 `.env` 编排请继续按下文更新，避免用单文件示例覆盖原编排。启用 Turnstile 可在 `environment` 追加相关变量，并参照[仓库编排](../docker-compose.yml)加入回环端口映射。[接入 Turnstile](../README.md#接入-turnstile)
+
+## 交互脚本
+
+按 [README 的命令](../README.md#交互脚本)下载并运行脚本。需要 Linux、Bash、Python 3.8 或更新版本，以及支持 `docker compose config --no-env-resolution --format json` 的 Docker Compose v2。安装时只需输入 Bot Token、管理员 ID 和群 ID。默认部署目录为 `$HOME/tg-bot-data`，可用 `TGBOT_DIR` 指定绝对路径。后续用同一账号和同一目录管理。
 
 ```bash
-tag=latest
-docker pull "ghcr.io/5anghe/tg-antiharassment-bot:$tag" &&
-docker stop TG-Antiharassment-Bot && docker rm TG-Antiharassment-Bot
+TGBOT_DIR="$HOME/my-tg-bot" bash tgbot.sh
 ```
+
+标准编排默认绑定宿主机的 `127.0.0.1:8080`，即使尚未启用 Turnstile 也会占用该端口。若已有服务在用 `8080`，可用 `TURNSTILE_BIND_PORT` 指定一个空闲端口，按下例运行脚本，再选 `1 安装`。脚本会把所选端口写入 `.env`，后续运行无需重复传入。配置 HTTPS 反代时使用实际宿主机端口，容器内端口仍为 `8080`。
+
+```bash
+TURNSTILE_BIND_PORT=18080 bash tgbot.sh
+```
+
+当部署账号有 `/usr/local/bin` 的写权限时，可安装快捷命令。之后用同一账号执行 `tgbot`，自定义目录时继续传入相同的 `TGBOT_DIR`。
+
+```bash
+install -m 755 tgbot.sh /usr/local/bin/tgbot && tgbot
+```
+
+脚本管理标准 GHCR `.env` 编排。已有 Docker Run 或单文件 `environment` 编排请继续用各自的命令维护。切换到脚本前请先看[迁移](#迁移)。
+
+| 菜单 | 操作 |
+| --- | --- |
+| `1` | 安装 |
+| `2` | 更新 |
+| `3` | 启动 |
+| `4` | 停止 |
+| `5` | 重启 |
+| `6` | 查看脱敏日志 |
+| `7` | 换 `BOT_TOKEN` |
+| `8` | 修改 `ADMIN_IDS` |
+| `9` | 换 `FORUM_GROUP_ID` |
+| `10` | 配置 Turnstile |
+| `11` | 配置 AI 接口 |
+| `12` | 备份 |
+| `13` | 恢复 |
+| `14` | 镜像回滚 |
+| `15` | 卸载机器人（保留配置、备份和数据） |
+| `0` | 退出 |
+
+### 用菜单维护已有部署
+
+下次运行 `bash tgbot.sh` 或已安装的 `tgbot` 即可查看状态。已有标准 GHCR `.env` 编排时，先确认菜单显示的目录和容器状态，再选择维护操作，无需重新安装。脚本要求 Compose 通过 `BOT_IMAGE_TAG` 选择镜像标签，并使用当前目录的 `.env` 和 `./data`。如果首装因端口占用失败且配置已生成，改 `.env` 中的 `TURNSTILE_BIND_PORT` 后选 `3` 启动。
+
+- **修改配置**。菜单 `7` 至 `11` 写入 `.env`，存在容器时会重建容器并保留原来的运行或停止状态。运行中的机器人会短暂中断。Token 格式正确也可能已过期，修改后请检查菜单 `6` 并向机器人发送 `/getid`。分享日志前仍需检查用户信息和密钥。
+- **Turnstile**。菜单 `10` 依次填写 HTTPS `/verify` 地址、站点密钥和秘密密钥，三项留空可清除配置。如果 Compose 的 `environment` 固定了 `TURNSTILE_WEBAPP_URL`，输入的地址必须与之相同。换域名时先调整该覆盖值和反向代理。
+- **AI 接口**。菜单 `11` 依次填写 Gemini 密钥和地址、OpenAI 密钥和地址、审查初始开关。密钥留空会清除原值，地址留空会使用默认地址，开关留空保留原值。面板已保存的审查开关继续生效。
+- **备份和恢复**。菜单 `12` 将 SQLite 快照保存到 `backups/`。菜单 `13` 选择快照编号，输入 `y` 确认。脚本会先校验快照，替换前备份当前数据库。恢复后，当前数据库会退回快照时的状态。请另外备份 `.env`、编排文件和其他数据文件，并将重要备份复制到其他存储位置。
+- **更新和回滚**。菜单 `2` 拉取配置标签对应的机器人镜像，更新脚本本身需重新下载。更新到不同镜像后，菜单 `14` 可切回上一次保留的本地镜像。回滚记录保存在 `.tgbot/`，脚本会在后续启动时沿用该镜像，直到再次更新或回滚。直接运行 Compose 仍会读取 `.env` 里的标签。若旧镜像需要旧版数据库，请先停机并恢复匹配的快照。
+- **卸载和重建**。菜单 `15` 需输入 `y` 确认，只移除机器人容器，保留配置、备份和数据。需要恢复运行时选择 `3`。
+
+## 仓库 `.env` Compose
+
+在新部署目录下载标准编排和环境文件示例。安装 Docker Compose v2 和 `curl` 后执行以下命令。
+
+```bash
+mkdir -p telegram-chatbot/data && cd telegram-chatbot
+umask 077
+base=https://raw.githubusercontent.com/5anghe/Telegram_Anti-harassment_two-way_chatbot/main
+curl -fsSL "$base/docker-compose.yml" -o docker-compose.yml &&
+curl -fsSL "$base/.env.example" -o .env.example &&
+cp -n .env.example .env && chmod 600 .env
+nano .env
+```
+
+在 `.env` 填写三项，示例中的其他默认值可用于本地题库。Token 和密钥只保存在部署端。暂时不知道 ID 时可留空两项并用 [`/getid`](../README.md#获取-id) 获取。
+
+```dotenv
+BOT_TOKEN=替换为机器人的令牌
+ADMIN_IDS=123456789,987654321
+FORUM_GROUP_ID=-1001234567890
+```
+
+```bash
+docker compose up -d
+docker compose ps
+```
+
+以后在同一目录修改 `.env` 后执行 `docker compose up -d --force-recreate`，更新镜像用 `docker compose up -d --pull always`。原编排用 `env_file: .env` 将配置传给容器。之后继续在 `.env` 维护三项值，避免在 `environment` 中写入同名变量覆盖它们。`BOT_IMAGE_TAG` 和 `TURNSTILE_BIND_PORT` 同时用于 Compose 文件插值，若在 Shell 导出了同名变量，插值时优先用 Shell 的值。可按需[固定镜像版本](#镜像版本)或[接入 Turnstile](../README.md#接入-turnstile)。
 
 ## 源码 Compose
 
@@ -113,26 +247,33 @@ git pull --ff-only &&
 
 ## 1Panel
 
-1. 在服务器终端执行[快速部署](../README.md#快速部署)的下载和配置步骤。用 `pwd` 记下部署目录的绝对路径。
+1. 在服务器终端执行[仓库 `.env` Compose](#仓库-env-compose)的下载和配置步骤。用 `pwd` 记下部署目录的绝对路径。
 2. 在 1Panel 的「容器 → 编排」创建编排，选「路径选择」并指定该目录的 `docker-compose.yml`。确认环境变量栏已从同目录的 `.env` 载入，并保留现有值。核对 `./data` 的持久化路径后启动。
 3. 在编排详情检查运行状态与日志。启用 Turnstile 时，用面板管理 HTTPS 反代，按[接入 Turnstile](../README.md#接入-turnstile)配置验证接口。OpenResty 如果运行于容器内，使用代理可达的同网络服务地址，容器内的 `127.0.0.1` 指向代理自身。
 
-更新与回滚可在该编排目录执行 `docker compose pull && docker compose up -d`。如果 1Panel 显示的项目名称与目录名不同，命令需使用相同的项目名，例如 `docker compose -p 面板中的编排名 pull`，更新启动也带同样的 `-p`。若版本没有「路径选择」，可在终端用快速部署的原目录启动，再在 1Panel 查看该编排。使用同一份项目与数据目录可以避免创建平行实例。
+在编排目录执行 `docker compose up -d --pull always` 可更新镜像。回滚时先设回[已记录的镜像标签](#镜像版本)，再执行同一命令。若 1Panel 的项目名称与目录名不同，在命令中加同样的项目名，例如 `docker compose -p 面板中的编排名 up -d --pull always`。若面板版本没有「路径选择」，可在终端启动原编排，再在 1Panel 查看该项目。始终使用同一项目名与数据目录。
+
+## 自动更新
+
+Watchtower 是独立的可选编排，跟踪公开的 `latest` 镜像。确认需要自动更新后再启用。需要在维护时段手动更新或固定版本时，请先停用 Watchtower。[Watchtower 配置和停用](../watchtower/README.md)
 
 ## 备份与回滚
 
-升级前记录当前的镜像索引 digest 或完整 SHA 标签，源码部署记录 Git 提交。同时备份 `.env` 和 SQLite。以下在部署目录执行，使用默认的数据库路径，宿主机需安装 `sqlite3`。SQLite 的 `.backup` 能生成一致的数据快照。备份目录应位于部署目录之外，并仅由部署账号读取。
+升级前记录当前的镜像索引 digest 或完整 SHA 标签，源码部署记录 Git 提交。交互脚本可用菜单 `12 备份` 和 `13 恢复`。手动备份时，在部署目录执行下列命令。此例假定数据库在 `data/bot.db`，宿主机已安装 `sqlite3`。SQLite 的 `.backup` 会生成一致的快照，备份目录应位于部署目录之外并仅由部署账号读取。
+
+仓库编排、源码或使用 `--env-file` 的 Docker Run，备份 `.env`。单文件 Compose 把 `config_file` 改为 `docker-compose.yml`。直接用 `-e` 的 Docker Run 可将 `config_file` 设为空，另行妥善保存原配置和启动参数。若不记得原数据目录，先用[查询挂载的命令](#更新或替换-docker-run-容器)找回，再按实际路径调整数据库文件名。
 
 ```bash
+config_file=.env
 umask 077
 backup_dir=$(mktemp -d ../telegram-chatbot-backup.XXXXXXXX) &&
-cp .env "$backup_dir/.env" &&
+{ [ -z "$config_file" ] || cp "$config_file" "$backup_dir/"; } &&
 sqlite3 -readonly data/bot.db ".backup '$backup_dir/bot.db'" &&
 sqlite3 -readonly "$backup_dir/bot.db" 'PRAGMA quick_check;' &&
 printf '备份目录 %s\n' "$backup_dir"
 ```
 
-确认输出 `ok`。Compose 可用以下方式查看容器使用的镜像 ID、提交标签和已记录的镜像摘要。使用 `docker run` 时，首行的容器 ID 可直接替换为容器名 `TG-Antiharassment-Bot`。源码镜像以 Git 提交为准。
+确认输出 `ok`。Compose 可用以下方式查看容器使用的镜像 ID、提交标签和已记录的镜像摘要。使用 Docker Run 时，将首行换成 `container_id=TG-Antiharassment-Bot`。源码镜像以 Git 提交为准。
 
 ```bash
 container_id=$(docker compose ps -q TG-Antiharassment-Bot)
@@ -140,37 +281,45 @@ image_id=$(docker inspect --format '{{.Image}}' "$container_id")
 docker image inspect --format '{{json .RepoDigests}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$image_id"
 ```
 
-恢复时先停可选自动更新，再停止机器人。若目标版本可读当前数据库，只需切回已记录的版本。若涉及数据库迁移，请恢复与旧版本匹配的备份，保留升级后的数据库以便核查。恢复快照会丢失备份之后的写入。下例在停止写入后搬走 SQLite 主文件与附属文件，再恢复快照和环境配置。
+恢复时先停用自动更新，再停止机器人。若目标版本可读当前数据库，只需切回已记录的版本。若涉及数据库迁移，请恢复与旧版本匹配的快照。恢复快照会丢失快照之后的写入。先核对所选备份，确认检查结果为 `ok`。
 
 ```bash
 backup_dir=../替换为记录的备份目录
 sqlite3 -readonly "$backup_dir/bot.db" 'PRAGMA quick_check;'
 ```
 
-确认快照检查返回 `ok` 且机器人已停止，再运行恢复命令。
+确认机器人已停止后，在同一 Bash 会话恢复。`config_file` 使用备份时的值。以下示例先将当前配置复制到一个新目录，再把当前 SQLite 文件移到该目录，最后恢复快照。
 
 ```bash
-umask 077
-keep_dir=$(mktemp -d ../telegram-chatbot-before-restore.XXXXXXXX) &&
-cp .env "$keep_dir/.env" || exit 1
-for file in data/bot.db data/bot.db-wal data/bot.db-shm data/bot.db-journal; do
-  if [ -e "$file" ]; then mv -- "$file" "$keep_dir/" || exit 1; fi
-done
-install -m 600 "$backup_dir/bot.db" data/bot.db &&
-install -m 600 "$backup_dir/.env" .env
+(
+  config_file=.env
+  umask 077
+  test -n "$backup_dir" && test -r "$backup_dir/bot.db" || exit 1
+  keep_dir=$(mktemp -d ../telegram-chatbot-before-restore.XXXXXXXX) || exit 1
+  if [ -n "$config_file" ]; then
+    test -f "$backup_dir/$config_file" && cp "$config_file" "$keep_dir/" || exit 1
+  fi
+  for file in data/bot.db data/bot.db-wal data/bot.db-shm data/bot.db-journal; do
+    if [ -e "$file" ]; then mv -- "$file" "$keep_dir/" || exit 1; fi
+  done
+  install -m 600 "$backup_dir/bot.db" data/bot.db || exit 1
+  if [ -n "$config_file" ]; then
+    install -m 600 "$backup_dir/$config_file" "$config_file"
+  fi
+)
 ```
 
-在 `.env` 设回已记录的 `BOT_IMAGE_TAG`，或按对应部署方式指定 Docker 标签或 Git 提交，再启动并检查日志。需要按 digest 部署时，可以把镜像完整引用设为 `ghcr.io/5anghe/tg-antiharassment-bot@sha256:…`，在 Compose 的 `image:` 或 `docker run` 的镜像参数中使用。
+按部署方式设回镜像标签或 Git 提交，再启动并检查日志。需要按 digest 部署时，在 Compose 的 `image:` 或 `docker run` 的镜像参数中使用完整引用 `ghcr.io/5anghe/tg-antiharassment-bot@sha256:…`。Docker Run 也可[恢复保留的旧容器](#更新或替换-docker-run-容器)，交互脚本可用菜单 `14 镜像回滚`。
 
 ## 迁移
 
-从旧镜像、源码部署或另一台机器迁移时，先记录旧版本和有效的 `DATABASE_PATH`，停止旧实例并备份，把 `.env` 和 SQLite 快照放到新部署目录。保持 Bot Token、管理群、管理员与数据挂载相匹配。就地替换旧 Compose 时保留原服务名、容器名、项目名与 `./data`。若原机器人由 `docker run` 或另一编排启动，停止并移除旧容器后再启动新的编排。Turnstile 开启时同步检查 HTTPS 代理、宿主机端口和允许的域名。
+从旧镜像、源码部署或另一台机器迁移时，先记录旧版本和有效的 `DATABASE_PATH`，停止旧实例并备份。将 SQLite 快照放到新部署的数据目录，并按新部署方式填写 Bot Token、管理群和管理员。就地替换旧 Compose 时保留原服务名、容器名、项目名与 `./data`。若由 Docker Run 或另一编排切换，确保旧容器已停止，并释放原容器名，再启动新部署。Turnstile 开启时同步检查 HTTPS 代理、宿主机端口和允许的域名。
 
 ### 首次升级话题管理
 
 首次启动新版时，机器人会自动增量迁移 SQLite。旧库 `users.thread_id` 只有话题 ID。若有与该用户和话题匹配的消息映射，使用映射记载的论坛群。跨群含混或多个用户争用同一话题时，保留旧记录并停用有冲突的路由。
 
-若已核实旧绑定来自同一个原论坛，在**首次启动新版之前**将 `LEGACY_FORUM_GROUP_ID` 加到 `.env`，填原管理群的实际负数 ID。此值用于补齐缺少匹配映射、归属唯一且没有别群映射证据的旧绑定。仅设置 `FORUM_GROUP_ID` 时，缺少可靠群归属的旧记录需要管理员用 `/topics 用户ID` 查询，并在核对过的目标话题里用 `/bind 用户ID` 恢复。
+若已核实旧绑定来自同一个原论坛，在**首次启动新版之前**设置 `LEGACY_FORUM_GROUP_ID` 为原管理群的实际负数 ID。按原部署方式加到 `.env`、Compose 的 `environment` 或 Docker Run 的 `-e` 参数。此值用于补齐缺少匹配映射、归属唯一且没有别群映射证据的旧绑定。仅设置 `FORUM_GROUP_ID` 时，缺少可靠群归属的旧记录需要管理员用 `/topics 用户ID` 查询，并在核对过的目标话题里用 `/bind 用户ID` 恢复。
 
 迁移成功后可移除 `LEGACY_FORUM_GROUP_ID`。以后修改该值或换群都不会重新导入。已确立归属的旧群话题留在历史里，新消息按新群绑定处理。
 
