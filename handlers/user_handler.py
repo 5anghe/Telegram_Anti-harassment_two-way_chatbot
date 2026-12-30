@@ -4,54 +4,26 @@ from telegram import ReplyParameters, Update
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 from database.live_settings import chat_settings
-from database import models as db
+from database import models as db, topics
 from database.verification_settings import get_policy
 from database.rate_limit_settings import TEMPORARY_MINUTES, get_rate_limit_policy
 from services.verification import (
     VerificationSession, clear_verification_session, get_verification_session, verification_prompt,
 )
-from services.thread_manager import get_or_create_thread
+from services.thread_manager import deliver_to_topic
 from services.gemini_service import gemini_service
 from services.media_group_buffer import (
     enqueue_message,
     has_active_queue,
     replace_buffered_update,
 )
-from services.message_relay import relay_media_group, relay_message, sync_edited_message
+from services.message_relay import UncopyableSource, relay_media_group, relay_message, sync_edited_message
 from utils.media_converter import sticker_to_image
 from services.rate_limiter import rate_limiter
 from config import config
 
 
 logger = logging.getLogger(__name__)
-
-
-async def handle_invalid_thread(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-    user_id: int,
-    pending_updates=None,
-):
-    await db.reset_user_relay_state(user_id)
-    context.user_data['pending_updates'] = [pending_updates or [update]]
-    policy = await get_policy()
-    if not policy.first:
-        await update.effective_message.reply_text("您的话题需要重新创建。请再发送一条消息以重试。")
-        return
-    prompt, keyboard = await verification_prompt(context.user_data, policy)
-    await update.effective_message.reply_text(
-        f"您的话题需要重新创建。\n\n{prompt}", reply_markup=keyboard
-    )
-
-async def _resend_message(update: Update, context: ContextTypes.DEFAULT_TYPE, thread_id: int):
-    return await relay_message(
-        bot=context.bot,
-        message=update.effective_message,
-        destination_chat_id=config.FORUM_GROUP_ID,
-        destination_thread_id=thread_id,
-        user_id=update.effective_user.id,
-        source_side="user",
-    )
 
 
 async def _message_passes_moderation(
@@ -254,32 +226,6 @@ def _append_pending_batch(context: ContextTypes.DEFAULT_TYPE, updates) -> None:
     context.user_data["pending_updates"] = batches
 
 
-def _is_missing_thread_error(error: BadRequest) -> bool:
-    error_text = error.message.lower()
-    return any(
-        marker in error_text
-        for marker in (
-            "thread not found",
-            "topic not found",
-        )
-    )
-
-
-def _is_closed_thread_error(error: BadRequest) -> bool:
-    error_text = error.message.lower()
-    return any(
-        marker in error_text
-        for marker in (
-            "thread is closed",
-            "thread has been closed",
-            "topic closed",
-            "topic is closed",
-            "topic was closed",
-            "topic_closed",
-        )
-    )
-
-
 async def _forward_verified_messages(
     updates,
     context: ContextTypes.DEFAULT_TYPE,
@@ -288,84 +234,54 @@ async def _forward_verified_messages(
     updates = sorted(updates, key=lambda item: item.effective_message.message_id)
     update = updates[0]
     messages = [item.effective_message for item in updates]
-
     for message in messages:
         if not await _message_passes_moderation(message, context, user_id):
             return True
 
-    is_media_group = len(messages) > 1 and bool(messages[0].media_group_id)
-    thread_id, _ = await get_or_create_thread(update, context)
-    if not thread_id:
-        await messages[0].reply_text("无法创建或找到您的话题，请联系管理员。")
-        return False
+    async def send(thread_id):
+        relay_args = dict(bot=context.bot, destination_chat_id=config.FORUM_GROUP_ID,
+                          destination_thread_id=thread_id, user_id=user_id, source_side="user")
+        if len(messages) > 1 and messages[0].media_group_id:
+            copies = await relay_media_group(messages=messages, **relay_args)
+            return copies[0].message_id
+        copied = await relay_message(message=messages[0], **relay_args)
+        return copied.message_id
 
-    forwarded_message_id = None
-    for attempt in range(2):
-        try:
-            if is_media_group:
-                copied_messages = await relay_media_group(
-                    bot=context.bot,
-                    messages=messages,
-                    destination_chat_id=config.FORUM_GROUP_ID,
-                    destination_thread_id=thread_id,
-                    user_id=user_id,
-                    source_side="user",
-                )
-                forwarded_message_id = copied_messages[0].message_id
-            else:
-                copied = await _resend_message(update, context, thread_id)
-                forwarded_message_id = copied.message_id
-            break
-        except BadRequest as error:
-            if attempt == 0 and _is_closed_thread_error(error):
-                try:
-                    await context.bot.reopen_forum_topic(
-                        chat_id=config.FORUM_GROUP_ID,
-                        message_thread_id=thread_id,
-                    )
-                except BadRequest as reopen_error:
-                    if "not modified" not in reopen_error.message.lower():
-                        logger.warning("重新打开话题 %s 失败: %s", thread_id, reopen_error)
-                        await messages[0].reply_text(
-                            "您的话题暂时无法重新打开，请稍后再试。"
-                        )
-                        return False
-                except Exception:
-                    logger.exception("重新打开话题 %s 时发生错误", thread_id)
-                    await messages[0].reply_text(
-                        "您的话题暂时无法重新打开，请稍后再试。"
-                    )
-                    return False
-                continue
-            if _is_missing_thread_error(error):
-                await handle_invalid_thread(
-                    update,
-                    context,
-                    user_id,
-                    pending_updates=updates,
-                )
-            else:
-                logger.warning("发送消息时发生 Telegram 错误: %s", error)
-                await messages[0].reply_text("发送消息时发生未知错误，请稍后再试。")
-            return False
-        except Exception:
-            logger.exception("发送消息或保存映射失败")
-            await messages[0].reply_text("发送消息时发生未知错误，请稍后再试。")
-            return False
-
-    if forwarded_message_id is None:
-        return False
-
+    delivered = False
     try:
-        await _send_autoreply_if_enabled(
-            update=update,
-            context=context,
-            user_id=user_id,
-            thread_id=thread_id,
-            forwarded_message_id=forwarded_message_id,
-        )
+        async with topics.operation(config.FORUM_GROUP_ID, user_id) as operation:
+            blocked, _, remaining = await db.delivery_restrictions(user_id)
+            if blocked or remaining:
+                raise topics.TopicError("账号当前受限。")
+            existing = await db.get_message_mapping_by_user_endpoint(messages[0].chat_id, messages[0].message_id)
+            topic, forwarded_message_id = await deliver_to_topic(update, context, operation, send)
+            delivered = True
+            if not existing:
+                try:
+                    await _send_autoreply_if_enabled(
+                        update=update, context=context, user_id=user_id, thread_id=topic.thread_id,
+                        forwarded_message_id=forwarded_message_id,
+                    )
+                except Exception:
+                    logger.exception("自动回复发送失败，原始消息已成功转发")
+    except UncopyableSource as error:
+        try:
+            await messages[0].reply_text(
+                str(error),
+                reply_parameters=ReplyParameters(message_id=messages[0].message_id, allow_sending_without_reply=True),
+            )
+        except Exception:
+            logger.exception("无法通知用户 %s 源消息转发失败", user_id)
+        return True  # Drop only this terminal failure so later queued messages can proceed.
+    except topics.TopicError as error:
+        await messages[0].reply_text(f"消息未送达。{error}")
+        return False
     except Exception:
-        logger.exception("自动回复发送失败，原始消息已成功转发")
+        logger.exception("处理用户消息失败")
+        if delivered:
+            return True
+        await messages[0].reply_text("未能确认消息送达，请稍后重试。")
+        return False
     return True
 
 
@@ -403,16 +319,10 @@ async def _forward_pending_batches(
     context.user_data["pending_updates"] = batches
     while batches:
         active_batches = batches
-        outcome = await _forward_verified_messages(
-            batches[0],
-            context,
-            user_id,
-        )
+        outcome = await _forward_verified_messages(batches[0], context, user_id)
         if outcome is False:
             if context.user_data.get("pending_updates") is not active_batches:
-                replacement = [
-                    list(batch) for batch in _pending_batches(context)
-                ]
+                replacement = [list(batch) for batch in _pending_batches(context)]
                 context.user_data["pending_updates"] = replacement + batches[1:]
             return False
         batches = batches[1:]
@@ -615,10 +525,22 @@ async def _handle_edited_message_now(
     if not mapping or mapping["user_id"] != user.id:
         return
 
-    is_blocked, _, remaining = await db.delivery_restrictions(user.id)
-    if is_blocked or remaining:
-        return
+    try:
+        async with topics.operation(config.FORUM_GROUP_ID, user.id) as operation:
+            is_blocked, _, remaining = await db.delivery_restrictions(user.id)
+            if is_blocked or remaining:
+                return
+            current = await topics.current_topic(config.FORUM_GROUP_ID, user.id)
+            if not current or (mapping["admin_chat_id"], mapping["thread_id"]) != (current.chat_id, current.thread_id):
+                raise topics.TopicError("原消息属于旧话题。")
+            await _sync_user_edit(update, context, mapping, operation)
+    except (topics.TopicError, TimeoutError):
+        await message.reply_text("这次编辑未同步。请在当前对话重新发送消息。")
 
+
+async def _sync_user_edit(update, context, mapping, operation):
+    message = update.edited_message
+    user = update.effective_user
     if not await _message_passes_moderation(
         message,
         context,
@@ -639,6 +561,7 @@ async def _handle_edited_message_now(
             logger.exception("发送用户编辑拦截通知失败")
         return
 
+    await operation.ensure()
     synced = await sync_edited_message(
         bot=context.bot,
         message=message,

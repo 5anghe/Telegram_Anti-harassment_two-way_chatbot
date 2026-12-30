@@ -24,6 +24,28 @@ _MAX_RETRY_AFTER_SECONDS = 5.0
 RelaySide = Literal["user", "admin"]
 
 
+class UncopyableSource(Exception):
+    """Telegram reported a permanent failure to copy the source messages."""
+
+
+class SourceMessageMissing(UncopyableSource):
+    """Telegram explicitly rejected a copy because its source no longer exists."""
+
+    def __init__(self):
+        super().__init__("消息未送达：Telegram 已找不到原消息，请重新发送。")
+
+
+class IncompleteAlbumCopy(UncopyableSource):
+    """Telegram skipped at least one source item during copyMessages."""
+
+    def __init__(self):
+        super().__init__("相册未完整送达：Telegram 跳过了部分或全部原消息，请重新发送整个相册。")
+
+
+def _source_message_missing(error: BadRequest) -> bool:
+    return error.message.strip().casefold() in {"message to copy not found", "message to forward not found"}
+
+
 async def _get_mapping(message: Message, user_id: int, source_side: RelaySide):
     if source_side == "user":
         return await db.get_message_mapping_by_user_endpoint(
@@ -70,6 +92,8 @@ async def _build_reply_parameters(
     message: Message,
     user_id: int,
     source_side: RelaySide,
+    destination_chat_id: int,
+    destination_thread_id: int | None,
 ) -> Optional[ReplyParameters]:
     replied_message = message.reply_to_message
     if not replied_message:
@@ -78,9 +102,15 @@ async def _build_reply_parameters(
             external_reply
             and external_reply.chat
             and external_reply.message_id
+            and not getattr(external_reply.chat, "is_forum", False)
+            and external_reply.chat.id != (destination_chat_id if source_side == "user" else message.chat_id)
         ):
             return None
 
+        if external_reply.chat.type == "supergroup" and await db.get_message_mapping_by_admin_endpoint(
+            external_reply.chat.id, external_reply.message_id,
+        ):
+            return None
         quote = message.quote
         return ReplyParameters(
             message_id=external_reply.message_id,
@@ -91,7 +121,13 @@ async def _build_reply_parameters(
         )
 
     mapping = await _get_mapping(replied_message, user_id, source_side)
-    if not mapping or mapping["user_id"] != user_id:
+    admin_endpoint = (destination_chat_id, destination_thread_id) if source_side == "user" else (
+        message.chat_id, message.message_thread_id,
+    )
+    user_chat = message.chat_id if source_side == "user" else destination_chat_id
+    if not mapping or mapping["user_id"] != user_id or mapping["user_chat_id"] != user_chat or (
+        mapping["admin_chat_id"], mapping["thread_id"]
+    ) != admin_endpoint:
         return None
 
     quote = message.quote
@@ -102,6 +138,13 @@ async def _build_reply_parameters(
         quote_entities=quote.entities if quote else None,
         quote_position=quote.position if quote else None,
     )
+
+
+def _reply_rejected(error: BadRequest) -> bool:
+    text = error.message.casefold()
+    return any(reason in text for reason in (
+        "quote", "reply message", "replied message", "message to be replied", "reply_message_id_invalid",
+    ))
 
 
 def _without_quote(reply_parameters: ReplyParameters) -> ReplyParameters:
@@ -144,8 +187,10 @@ async def _copy_with_reply_fallback(
                 reply_parameters=parameters,
             )
         except BadRequest as error:
+            if _source_message_missing(error):
+                raise SourceMessageMissing from error
             last_error = error
-            if parameters is None:
+            if parameters is None or not _reply_rejected(error):
                 raise
             logger.warning(
                 "复制消息时无法保留回复或引用，正在降级重试: %s",
@@ -169,7 +214,7 @@ async def relay_message(
             raise ValueError("消息端点已属于其他用户")
         return MessageId(_counterpart_id(existing, source_side))
 
-    reply_parameters = await _build_reply_parameters(message, user_id, source_side)
+    reply_parameters = await _build_reply_parameters(message, user_id, source_side, destination_chat_id, destination_thread_id)
     copied = await _copy_with_reply_fallback(
         bot=bot,
         message=message,
@@ -307,8 +352,8 @@ async def _send_media_group_with_reply_fallback(
                 message_thread_id=destination_thread_id,
                 reply_parameters=parameters,
             )
-        except BadRequest:
-            if parameters is None:
+        except BadRequest as error:
+            if parameters is None or not _reply_rejected(error):
                 raise
             logger.warning("发送相册时无法保留回复或引用，正在降级重试")
 
@@ -337,9 +382,11 @@ async def relay_media_group(
 
     source_chat_id = ordered_messages[0].chat_id
     media_group_id = ordered_messages[0].media_group_id
+    source_thread = ordered_messages[0].message_thread_id
     if not media_group_id or any(
         message.chat_id != source_chat_id
         or message.media_group_id != media_group_id
+        or message.message_thread_id != source_thread
         for message in ordered_messages
     ):
         raise ValueError("相册消息必须来自同一聊天和 media_group_id")
@@ -362,6 +409,8 @@ async def relay_media_group(
         ordered_messages[0],
         user_id,
         source_side,
+        destination_chat_id,
+        destination_thread_id,
     )
     if reply_parameters:
         media = [_editable_media(message) for message in ordered_messages]
@@ -381,12 +430,17 @@ async def relay_media_group(
             MessageId(message.message_id) for message in sent_messages
         )
     else:
-        copied_messages = await bot.copy_messages(
-            chat_id=destination_chat_id,
-            from_chat_id=source_chat_id,
-            message_ids=[message.message_id for message in ordered_messages],
-            message_thread_id=destination_thread_id,
-        )
+        try:
+            copied_messages = await bot.copy_messages(
+                chat_id=destination_chat_id,
+                from_chat_id=source_chat_id,
+                message_ids=[message.message_id for message in ordered_messages],
+                message_thread_id=destination_thread_id,
+            )
+        except BadRequest as error:
+            if _source_message_missing(error):
+                raise SourceMessageMissing from error
+            raise
 
     copied_messages = tuple(copied_messages)
     if len(copied_messages) != len(ordered_messages):
@@ -402,6 +456,8 @@ async def relay_media_group(
                     destination_chat_id,
                     cleanup_error,
                 )
+        if reply_parameters is None and len(copied_messages) < len(ordered_messages):
+            raise IncompleteAlbumCopy
         raise RuntimeError("Telegram 返回的相册消息数量与源消息不一致")
 
     mappings = [
@@ -449,6 +505,10 @@ async def sync_edited_message(
 ) -> bool:
     mapping = await _get_mapping(message, user_id, source_side)
     if not mapping or mapping["user_id"] != user_id:
+        return False
+
+    if source_side == "admin" and (mapping["thread_id"] != message.message_thread_id
+                                   or mapping["user_chat_id"] != user_id):
         return False
 
     destination_chat_id = (

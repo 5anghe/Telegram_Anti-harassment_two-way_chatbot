@@ -3,6 +3,8 @@ import importlib
 import sys
 from types import ModuleType, SimpleNamespace
 
+import pytest
+
 from telegram import (
     Chat,
     Invoice,
@@ -375,3 +377,33 @@ def test_unknown_commands_fall_through_to_relay_handlers(monkeypatch):
         assert all(not handler.check_update(update) for handler in command_handlers)
     assert bool(user_relay.check_update(user_update)) is True
     assert bool(admin_relay.check_update(admin_update)) is True
+
+
+@pytest.mark.parametrize("command", ["bind", "topics"])
+def test_topic_admin_commands_are_registered_and_never_relayed(monkeypatch, command):
+    monkeypatch.setattr(config, "FORUM_GROUP_ID", -100900)
+    monkeypatch.setattr(config, "ADMIN_IDS", [9001])
+    handlers_module, user_module, admin_module, _ = _load_handler_registration(monkeypatch)
+    application = RecordingApplication()
+    handlers_module.register_handlers(application)
+    routes = [handler for handler in application.handlers if isinstance(handler, CommandHandler) and command in handler.commands]
+    assert len(routes) == 1 and routes[0].callback.__name__ == f"{command}_command"
+    relays = [
+        _handler_by_callback(application, callback)
+        for callback in (admin_module.handle_admin_reply, admin_module.handle_admin_edit,
+                         user_module.handle_message, user_module.handle_edited_message)
+    ]
+    for variant in (command, command.upper(), f"{command}@relaybot", f"{command}@anotherbot"):
+        message = _command_message(chat_id=-100900, chat_type=Chat.SUPERGROUP, user_id=9001,
+                                   command=variant, topic=True)
+        new = Update(update_id=18, message=message)
+        edited = Update(update_id=19, edited_message=message)
+        assert bool(routes[0].check_update(new)) == (variant != f"{command}@anotherbot")
+        assert not routes[0].check_update(edited)
+        assert all(not relay.check_update(update) for relay in relays for update in (new, edited))
+
+    caption = Message(message_id=32, date=datetime.now(timezone.utc), chat=Chat(-100900, Chat.SUPERGROUP),
+                      from_user=User(9001, "Admin", False), photo=(PhotoSize("file", "unique", 10, 10),),
+                      caption=f"/{command} 42", message_thread_id=77, is_topic_message=True)
+    for update in (Update(32, message=caption), Update(33, edited_message=caption)):
+        assert all(not relay.check_update(update) for relay in relays)

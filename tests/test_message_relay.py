@@ -596,7 +596,8 @@ async def test_media_group_is_kept_when_failed_batch_save_was_committed(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_partial_media_group_copy_is_deleted_and_never_mapped(monkeypatch):
+@pytest.mark.parametrize("copied_ids", [(), (621, 622)])
+async def test_partial_media_group_copy_is_deleted_and_never_mapped(monkeypatch, copied_ids):
     messages = [_album_photo(221), _album_photo(222), _album_photo(223)]
     monkeypatch.setattr(
         message_relay.db,
@@ -606,9 +607,9 @@ async def test_partial_media_group_copy_is_deleted_and_never_mapped(monkeypatch)
     save = AsyncMock()
     monkeypatch.setattr(message_relay.db, "save_message_mappings", save)
     bot = AsyncMock()
-    bot.copy_messages.return_value = (MessageId(621), MessageId(622))
+    bot.copy_messages.return_value = tuple(MessageId(item) for item in copied_ids)
 
-    with pytest.raises(RuntimeError, match="数量与源消息不一致"):
+    with pytest.raises(message_relay.IncompleteAlbumCopy, match="重新发送整个相册"):
         await message_relay.relay_media_group(
             bot=bot,
             messages=messages,
@@ -618,10 +619,11 @@ async def test_partial_media_group_copy_is_deleted_and_never_mapped(monkeypatch)
             source_side="user",
         )
 
-    bot.delete_messages.assert_awaited_once_with(
-        ADMIN_CHAT_ID,
-        [621, 622],
-    )
+    if copied_ids:
+        bot.delete_messages.assert_awaited_once_with(ADMIN_CHAT_ID, list(copied_ids))
+    else:
+        bot.delete_messages.assert_not_awaited()
+    bot.copy_messages.assert_awaited_once()
     save.assert_not_awaited()
 
 
@@ -1054,3 +1056,43 @@ async def test_voice_caption_edit_dispatches_to_edit_message_caption(monkeypatch
         caption_entities=source.caption_entities,
         show_caption_above_media=source.show_caption_above_media,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("moved_chat,moved_thread", [(-100901, THREAD_ID), (ADMIN_CHAT_ID, THREAD_ID + 1)])
+async def test_user_reply_does_not_reference_a_previous_topic(monkeypatch, moved_chat, moved_thread):
+    replied = _message(chat_id=USER_CHAT_ID, message_id=101, text="old")
+    source = _message(chat_id=USER_CHAT_ID, message_id=200, text="reply", reply_to_message=replied,
+                      quote=TextQuote(text="old", position=0))
+    monkeypatch.setattr(message_relay.db, "get_message_mapping_by_user_endpoint",
+                        AsyncMock(side_effect=[None, _mapping()]))
+    monkeypatch.setattr(message_relay.db, "save_message_mapping", AsyncMock())
+    bot = AsyncMock()
+    bot.copy_message.return_value = MessageId(800)
+
+    await message_relay.relay_message(bot, source, moved_chat, USER_ID, "user", moved_thread)
+
+    assert bot.copy_message.await_args.kwargs["reply_parameters"] is None
+    assert bot.copy_message.await_args.kwargs["message_thread_id"] == moved_thread
+
+
+@pytest.mark.asyncio
+async def test_admin_edit_rejects_other_topic_even_if_source_endpoint_matches(monkeypatch):
+    source = _message(chat_id=ADMIN_CHAT_ID, message_id=501, text="edit", chat_type=Chat.SUPERGROUP,
+                      message_thread_id=THREAD_ID + 1, is_topic_message=True)
+    monkeypatch.setattr(message_relay.db, "get_message_mapping_by_admin_endpoint",
+                        AsyncMock(return_value=_mapping(origin_side="admin")))
+    bot = AsyncMock()
+    assert not await message_relay.sync_edited_message(bot, source, USER_ID, "admin")
+    bot.edit_message_text.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_copy_album_source_missing_is_reported_to_the_queue(monkeypatch):
+    monkeypatch.setattr(message_relay.db, "get_message_mapping_by_user_endpoint", AsyncMock(return_value=None))
+    bot = AsyncMock()
+    bot.copy_messages.side_effect = BadRequest("Message to copy not found")
+    with pytest.raises(message_relay.SourceMessageMissing):
+        await message_relay.relay_media_group(bot, [_album_photo(211), _album_photo(212)],
+                                              ADMIN_CHAT_ID, USER_ID, "user", THREAD_ID)
+    bot.copy_messages.assert_awaited_once()

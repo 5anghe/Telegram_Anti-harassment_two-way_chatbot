@@ -133,7 +133,10 @@ async def test_timeout_survives_restart_and_does_not_extend_or_become_a_blacklis
 
 async def test_timeout_prevents_edit_sync_and_admin_can_clear_it(context, monkeypatch):
     await db.limit_user_temporarily(42, 5)
-    monkeypatch.setattr(db, 'get_message_mapping_by_user_endpoint', AsyncMock(return_value={'user_id': 42}))
+    monkeypatch.setattr(user_handler.topics, 'current_topic', AsyncMock(return_value=SimpleNamespace(chat_id=config.FORUM_GROUP_ID, thread_id=77)))
+    monkeypatch.setattr(db, 'get_message_mapping_by_user_endpoint', AsyncMock(return_value={
+        'user_id': 42, 'admin_chat_id': config.FORUM_GROUP_ID, 'thread_id': 77,
+    }))
     sync = AsyncMock(return_value=True)
     monkeypatch.setattr(user_handler, 'sync_edited_message', sync)
     monkeypatch.setattr(config, 'ENABLE_AI_FILTER', False)

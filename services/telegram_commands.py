@@ -45,6 +45,8 @@ ADMIN_GROUP_COMMANDS: tuple[CommandSpec, ...] = (
     ("view_filtered", "查看拦截消息"),
     ("autoreply", "管理自动回复"),
     ("exempt", "管理用户豁免"),
+    ("topics", "查看用户话题历史"),
+    ("bind", "设置用户主话题"),
 )
 
 

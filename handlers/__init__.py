@@ -1,3 +1,5 @@
+import re
+
 from telegram.ext import Application, CommandHandler, MessageHandler, CallbackQueryHandler, filters
 from .command_handler import start, help_command, block, unblock, blacklist, stats, getid, autoreply, panel, exempt
 from .user_handler import handle_edited_message, handle_message
@@ -39,6 +41,8 @@ def register_handlers(app: Application):
             | filters.VIDEO_NOTE
             | filters.VOICE
         )
+        topic_command_pattern = re.compile(r"^/(?:bind|topics)(?:@[A-Za-z0-9_]+)?(?=\s|$)", re.IGNORECASE)
+        relayable_content &= ~(filters.Regex(topic_command_pattern) | filters.CaptionRegex(topic_command_pattern))
         admin_chat = filters.Chat(chat_id=config.FORUM_GROUP_ID)
         configured_admin = filters.User(user_id=config.ADMIN_IDS)
 
@@ -59,6 +63,14 @@ def register_handlers(app: Application):
         ))
         app.add_handler(CommandHandler("autoreply", autoreply, filters=new_message))
         app.add_handler(CommandHandler("exempt", exempt, filters=new_message))
+        from .topic_handler import bind_command, handle_topic_status, topics_command
+        topic_commands = new_message & admin_chat & configured_admin
+        app.add_handler(CommandHandler("bind", bind_command, filters=topic_commands))
+        app.add_handler(CommandHandler("topics", topics_command, filters=topic_commands))
+        app.add_handler(MessageHandler(
+            new_message & admin_chat & (filters.StatusUpdate.FORUM_TOPIC_CLOSED | filters.StatusUpdate.FORUM_TOPIC_REOPENED),
+            handle_topic_status,
+        ))
         
         app.add_handler(MessageHandler(
             filters.UpdateType.MESSAGE & admin_chat & configured_admin &

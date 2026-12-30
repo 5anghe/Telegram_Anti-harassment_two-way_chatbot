@@ -36,11 +36,6 @@ def _load_user_handler(monkeypatch):
     )
     _stub_module(
         monkeypatch,
-        "services.thread_manager",
-        get_or_create_thread=AsyncMock(),
-    )
-    _stub_module(
-        monkeypatch,
         "services.gemini_service",
         gemini_service=SimpleNamespace(),
     )
@@ -157,23 +152,6 @@ def _autoreply_subject(reply_text):
         delete_message=AsyncMock(),
     )
     return message, update, SimpleNamespace(bot=bot)
-
-
-def test_missing_thread_error_does_not_match_missing_source_message(monkeypatch):
-    user_handler = _load_user_handler(monkeypatch)
-
-    assert user_handler._is_missing_thread_error(
-        BadRequest("Message thread not found")
-    ) is True
-    closed_error = BadRequest("Topic was closed")
-    assert user_handler._is_missing_thread_error(closed_error) is False
-    assert user_handler._is_closed_thread_error(closed_error) is True
-    assert user_handler._is_missing_thread_error(
-        BadRequest("Message to forward not found")
-    ) is False
-    assert user_handler._is_missing_thread_error(
-        BadRequest("Message not found")
-    ) is False
 
 
 @pytest.mark.asyncio
@@ -348,60 +326,6 @@ async def test_pre_verification_edits_replace_only_their_exact_batch_items(monke
     ]
     mapping_lookup.assert_not_awaited()
     sync_edit.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_closed_topic_is_reopened_and_relay_retried(monkeypatch):
-    user_handler = _load_user_handler(monkeypatch)
-    user = SimpleNamespace(id=42)
-    message = SimpleNamespace(
-        message_id=101,
-        chat_id=42,
-        reply_text=AsyncMock(),
-    )
-    update = SimpleNamespace(effective_message=message, effective_user=user)
-    context = SimpleNamespace(
-        bot=SimpleNamespace(reopen_forum_topic=AsyncMock()),
-        user_data={},
-    )
-    monkeypatch.setattr(
-        user_handler,
-        "_message_passes_moderation",
-        AsyncMock(return_value=True),
-    )
-    monkeypatch.setattr(
-        user_handler,
-        "get_or_create_thread",
-        AsyncMock(return_value=(77, False)),
-    )
-    resend = AsyncMock(
-        side_effect=[
-            BadRequest("TOPIC_CLOSED"),
-            SimpleNamespace(message_id=501),
-        ]
-    )
-    monkeypatch.setattr(user_handler, "_resend_message", resend)
-    monkeypatch.setattr(
-        user_handler,
-        "_send_autoreply_if_enabled",
-        AsyncMock(),
-    )
-    invalid_thread = AsyncMock()
-    monkeypatch.setattr(user_handler, "handle_invalid_thread", invalid_thread)
-
-    forwarded = await user_handler._forward_verified_messages(
-        [update],
-        context,
-        42,
-    )
-
-    assert forwarded is True
-    assert resend.await_count == 2
-    context.bot.reopen_forum_topic.assert_awaited_once_with(
-        chat_id=user_handler.config.FORUM_GROUP_ID,
-        message_thread_id=77,
-    )
-    invalid_thread.assert_not_awaited()
 
 
 @pytest.mark.asyncio

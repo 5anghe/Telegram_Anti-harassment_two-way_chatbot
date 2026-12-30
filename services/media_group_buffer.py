@@ -103,6 +103,7 @@ async def enqueue_message(
 
         entry = {
             "updates": {},
+            "scope": scope,
             "generation": 0,
             "is_media_group": is_media_group,
             "group_key": group_key,
@@ -157,7 +158,7 @@ def replace_buffered_update(
         return False
 
     for entry in queue["entries"]:
-        if entry["processing"]:
+        if entry["processing"] or entry.get("scope") != scope:
             continue
         for buffered_update in entry["updates"].values():
             buffered_message = buffered_update.effective_message

@@ -55,6 +55,8 @@ class DatabaseManager:
             await self.create_knowledge_base_table(db)
             await self.create_exemptions_table(db)
             await self.migrate_database(db)
+            from database.topics import migrate as migrate_topics
+            await migrate_topics(db, os.getenv("LEGACY_FORUM_GROUP_ID"))
             await db.commit()
             # Load the snapshots before accepting the first update after a restart.
             from database.live_settings import chat_settings

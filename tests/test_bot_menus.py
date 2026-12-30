@@ -26,8 +26,9 @@ def test_commands_match_handlers_and_chat_scope(configured, monkeypatch):
               'autoreply', 'exempt'] if configured else []
     private = ['start', 'getid'] + (['help'] if configured else []) + shared
     assert [item.command for item in get_private_chat_commands()] == private
-    assert [item.command for item in get_group_chat_commands()] == ['getid', *shared]
-    assert sorted(registered) == sorted(private)
+    topic_commands = ['topics', 'bind'] if configured else []
+    assert [item.command for item in get_group_chat_commands()] == ['getid', *shared, *topic_commands]
+    assert sorted(registered) == sorted(private + topic_commands)
 
 
 @pytest.mark.asyncio

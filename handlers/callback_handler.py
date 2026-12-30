@@ -3,8 +3,8 @@ import secrets
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
-from database import models as db
-from services.thread_manager import build_user_info_card_keyboard
+from database import models as db, topics
+from services.thread_manager import build_user_info_card_keyboard, is_forum_topic
 
 AI_MODELS_PER_PAGE = 5
 AI_MODEL_CACHE_KEY = "ai_model_choices"
@@ -19,14 +19,54 @@ def _cache_model_choice(application, payload):
     return token
 
 
-async def _refresh_usercard_keyboard(query, target_user_id: int):
-    keyboard = await build_user_info_card_keyboard(target_user_id)
+async def _refresh_usercard_keyboard(query, target_user_id: int, generation: int):
+    keyboard = await build_user_info_card_keyboard(target_user_id, generation=generation)
 
     try:
         await query.edit_message_reply_markup(reply_markup=keyboard)
     except BadRequest as exc:
         if "message is not modified" not in exc.message.lower():
             raise
+
+
+async def _handle_usercard(query):
+    from services.blacklist import block_user, unblock_user
+
+    match = re.fullmatch(r"usercard_(block|exempt)_([0-9]{1,19})_([0-9]{1,19})", query.data)
+    message = query.message
+    actor = query.from_user
+    if (not match or not is_forum_topic(message) or not getattr(message, "is_accessible", True)
+            or actor.is_bot or not await db.is_admin(actor.id)):
+        await query.answer("按钮已失效或无操作权限，请在当前主话题使用管理命令。", show_alert=True)
+        return
+    action, user_id_text, generation_text = match.groups()
+    target = int(user_id_text)
+    generation = int(generation_text)
+    if target >= 1 << 63:
+        await query.answer("按钮已失效。", show_alert=True)
+        return
+    try:
+        async with topics.operation(message.chat_id, target) as operation:
+            topic = await topics.get_topic(message.chat_id, message.message_thread_id)
+            if not topic or not topic.is_current or topic.user_id != target or topic.generation != generation:
+                raise topics.TopicError("话题绑定已变化，请在当前主话题使用管理命令。")
+            if not await db.is_admin(actor.id):
+                raise topics.TopicError("您已无操作权限。")
+            await operation.ensure()
+            if action == "block":
+                blocked, _ = await db.is_blacklisted(target)
+                if blocked:
+                    await unblock_user(target)
+                else:
+                    await block_user(target, "用户信息卡片快捷封禁", actor.id, permanent=True)
+            elif await db.is_exempted(target):
+                await db.remove_exemption(target)
+            else:
+                await db.add_exemption(target, is_permanent=True, exempted_by=actor.id, reason="用户信息卡片快捷豁免")
+            await query.answer()
+            await _refresh_usercard_keyboard(query, target, generation)
+    except topics.TopicError as error:
+        await query.answer(str(error), show_alert=True)
 
 
 def _build_ai_model_selection_view(application, provider_type: str, feature_type: str, models: list, page: int = 1):
@@ -80,6 +120,11 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not isinstance(query.data, str):
         await query.answer()
         return
+    if query.data.startswith("topic:"):
+        from handlers.topic_handler import handle_topic_callback
+        return await handle_topic_callback(query, context)
+    if query.data.startswith(("usercard_block_", "usercard_exempt_")):
+        return await _handle_usercard(query)
     if query.data in ("panel_welcome", "panel_moderation") or query.data.startswith("cfg:"):
         from handlers.settings_panel import handle_settings_panel
         return await handle_settings_panel(query, context)
@@ -748,53 +793,6 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             reply_markup=back_keyboard
         )
     
-    elif data.startswith("usercard_block_"):
-        from services.blacklist import block_user, unblock_user
-
-        if not await db.is_admin(user_id):
-            return
-
-        try:
-            user_id_to_block = int(data.split("_")[2])
-        except (ValueError, IndexError):
-            return
-
-        is_blocked, _ = await db.is_blacklisted(user_id_to_block)
-        if is_blocked:
-            await unblock_user(user_id_to_block)
-        else:
-            await block_user(
-                user_id_to_block,
-                "用户信息卡片快捷封禁",
-                user_id,
-                permanent=True
-            )
-
-        await _refresh_usercard_keyboard(query, user_id_to_block)
-
-    elif data.startswith("usercard_exempt_"):
-        if not await db.is_admin(user_id):
-            return
-
-        try:
-            user_id_to_exempt = int(data.split("_")[2])
-        except (ValueError, IndexError):
-            return
-
-        is_exempted = await db.is_exempted(user_id_to_exempt)
-        if is_exempted:
-            await db.remove_exemption(user_id_to_exempt)
-        else:
-            await db.add_exemption(
-                user_id_to_exempt,
-                is_permanent=True,
-                exempted_by=user_id,
-                reason="用户信息卡片快捷豁免"
-            )
-
-        await _refresh_usercard_keyboard(query, user_id_to_exempt)
-
-        
     elif data.startswith("admin_unblock_"):
         from services import blacklist
         

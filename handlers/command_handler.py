@@ -2,7 +2,8 @@ from datetime import datetime, timedelta, timezone
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes
 from database.live_settings import chat_settings
-from database import models as db
+from database import models as db, topics
+from services.thread_manager import is_forum_topic
 from services.blacklist import block_user, unblock_user, get_blacklist_keyboard
 from utils.decorators import admin_only
 
@@ -33,6 +34,8 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "- `/stats` - 查看统计信息\n"
         "- `/view_filtered` - 查看被拦截信息及发送者\n"
         "- `/exempt` - 豁免用户内容审查（临时或永久）\n"
+        "- /topics 用户ID - 在管理群查看话题历史\n"
+        "- /bind 用户ID - 在目标话题内申请切换主话题\n"
     )
     
     await update.message.reply_text(help_text, parse_mode='Markdown')
@@ -50,11 +53,10 @@ async def block(update: Update, context: ContextTypes.DEFAULT_TYPE):
     message = update.message
     
     if message.is_topic_message and message.reply_to_message:
-        thread_id = message.message_thread_id
-        user_to_block = await db.get_user_by_thread_id(thread_id)
+        topic = await topics.get_topic(message.chat_id, message.message_thread_id) if is_forum_topic(message) else None
         
-        if user_to_block:
-            user_id_to_block = user_to_block['user_id']
+        if topic and topic.is_current:
+            user_id_to_block = topic.user_id
             reason = " ".join(context.args) if context.args else "无"
             
             response = await block_user(user_id_to_block, reason, update.effective_user.id, permanent=True)
@@ -167,14 +169,13 @@ async def exempt(update: Update, context: ContextTypes.DEFAULT_TYPE):
     admin_id = update.effective_user.id
     
     if message.is_topic_message:
-        thread_id = message.message_thread_id
-        user_to_exempt = await db.get_user_by_thread_id(thread_id)
+        topic = await topics.get_topic(message.chat_id, message.message_thread_id) if is_forum_topic(message) else None
         
-        if not user_to_exempt:
+        if not topic or not topic.is_current:
             await update.message.reply_text("无法找到该话题对应的用户。")
             return
         
-        user_id_to_exempt = user_to_exempt['user_id']
+        user_id_to_exempt = topic.user_id
         
         if not context.args:
             exemption_info = await db.get_exemption(user_id_to_exempt)
