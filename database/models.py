@@ -137,7 +137,14 @@ async def _get_message_mapping_by_endpoint(db, side: str, chat_id: int, message_
 
     async with db.execute(
         f'''
-            SELECT * FROM message_mappings
+            SELECT m.*, (
+                SELECT fingerprint FROM message_edit_events
+                WHERE mapping_id = m.id ORDER BY id DESC LIMIT 1
+            ) IS NOT (
+                SELECT fingerprint FROM message_edit_events
+                WHERE mapping_id = m.id AND edit_number = 0
+            ) AS snapshot_changed
+            FROM message_mappings m
             WHERE {side}_chat_id = ? AND {side}_message_id = ?
         ''',
         (chat_id, message_id)
@@ -153,6 +160,8 @@ async def save_message_mapping(
     admin_message_id: int,
     thread_id: int,
     origin_side: str,
+    fingerprint: bytes | None = None,
+    source_update_id: int | None = None,
 ):
     mappings = await save_message_mappings([{
         'user_id': user_id,
@@ -162,6 +171,8 @@ async def save_message_mapping(
         'admin_message_id': admin_message_id,
         'thread_id': thread_id,
         'origin_side': origin_side,
+        'fingerprint': fingerprint,
+        'source_update_id': source_update_id,
     }])
     return mappings[0]
 
@@ -195,7 +206,7 @@ async def save_message_mappings(mappings: list[dict]):
                 ''', tuple(expected[field] for field in _MESSAGE_MAPPING_FIELDS))
 
             saved_mappings = []
-            for expected in expected_mappings:
+            for expected, source in zip(expected_mappings, mappings):
                 user_mapping = await _get_message_mapping_by_endpoint(
                     db,
                     'user',
@@ -220,6 +231,13 @@ async def save_message_mappings(mappings: list[dict]):
                     raise ValueError(
                         'Message endpoint is already associated with a different mapping'
                     )
+                if source.get('fingerprint') is not None:
+                    await db.execute('''
+                        INSERT INTO message_edit_events
+                            (mapping_id, update_id, fingerprint, edit_number, admin_chat_id)
+                        VALUES (?, ?, ?, 0, ?) ON CONFLICT DO NOTHING
+                    ''', (user_mapping['id'], source.get('source_update_id'),
+                          source['fingerprint'], user_mapping['admin_chat_id']))
                 saved_mappings.append(user_mapping)
 
             await db.commit()
@@ -238,9 +256,66 @@ async def get_message_mapping_by_user_endpoint(chat_id: int, message_id: int):
 
 async def get_message_mapping_by_admin_endpoint(chat_id: int, message_id: int):
     async with db_manager.get_connection() as db:
-        return await _get_message_mapping_by_endpoint(
-            db, 'admin', chat_id, message_id
-        )
+        mapping = await _get_message_mapping_by_endpoint(db, 'admin', chat_id, message_id)
+        if mapping:
+            return mapping
+        async with db.execute('''
+            SELECT m.*, e.edit_number, e.fingerprint IS NOT (
+                SELECT fingerprint FROM message_edit_events
+                WHERE mapping_id = e.mapping_id ORDER BY id DESC LIMIT 1
+            ) AS snapshot_changed
+            FROM message_edit_events e
+            JOIN message_mappings m ON m.id = e.mapping_id AND m.admin_chat_id = e.admin_chat_id
+            WHERE e.admin_chat_id = ? AND e.admin_message_id = ?
+        ''', (chat_id, message_id)) as cursor:
+            return _message_mapping_from_row(cursor, await cursor.fetchone())
+
+
+async def observe_user_edit(mapping: dict, update_id: int, fingerprint: bytes) -> bool:
+    """Claim the update before moderation. Compare only adjacent snapshots, not all history."""
+    async with db_manager.get_connection() as db:
+        await db.execute('BEGIN IMMEDIATE')
+        async with db.execute('''
+            SELECT fingerprint FROM message_edit_events
+            WHERE mapping_id = ? ORDER BY id DESC LIMIT 1
+        ''', (mapping['id'],)) as cursor:
+            previous = await cursor.fetchone()
+        cursor = await db.execute('''
+            INSERT INTO message_edit_events (mapping_id, update_id, fingerprint, admin_chat_id)
+            VALUES (?, ?, ?, ?) ON CONFLICT (mapping_id, update_id) DO NOTHING
+        ''', (mapping['id'], update_id, fingerprint, mapping['admin_chat_id']))
+        await db.commit()
+        return cursor.rowcount == 1 and (not previous or previous[0] != fingerprint)
+
+
+async def reserve_edit_number(mapping_id: int, update_id: int) -> int:
+    async with db_manager.get_connection() as db:
+        cursor = await db.execute('''
+            UPDATE message_edit_events SET edit_number = (
+                SELECT COALESCE(MAX(edit_number), 0) + 1 FROM message_edit_events WHERE mapping_id = ?
+            ) WHERE mapping_id = ? AND update_id = ? AND edit_number IS NULL
+        ''', (mapping_id, mapping_id, update_id))
+        if cursor.rowcount != 1:
+            raise ValueError('编辑事件不存在或已处理')
+        async with db.execute('''
+            SELECT edit_number FROM message_edit_events WHERE mapping_id = ? AND update_id = ?
+        ''', (mapping_id, update_id)) as cursor:
+            number, = await cursor.fetchone()
+        await db.commit()
+        return number
+
+
+async def finish_user_edit(mapping_id: int, update_id: int, admin_message_id: int | None):
+    """Release the number only when the send definitely failed or was rolled back."""
+    async with db_manager.get_connection() as db:
+        cursor = await db.execute('''
+            UPDATE message_edit_events
+            SET admin_message_id = ?, edit_number = CASE WHEN ? IS NULL THEN NULL ELSE edit_number END
+            WHERE mapping_id = ? AND update_id = ? AND admin_message_id IS NULL AND edit_number > 0
+        ''', (admin_message_id, admin_message_id, mapping_id, update_id))
+        if cursor.rowcount != 1:
+            raise ValueError('编辑事件不存在或状态已变更')
+        await db.commit()
 
 
 async def delete_message_mappings_for_user(user_id: int) -> int:

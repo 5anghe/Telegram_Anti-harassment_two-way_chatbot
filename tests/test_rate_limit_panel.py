@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
+from telegram import MessageId, Update
 from telegram.error import NetworkError
 
 from config import config
@@ -132,22 +133,27 @@ async def test_timeout_survives_restart_and_does_not_extend_or_become_a_blacklis
 
 
 async def test_timeout_prevents_edit_sync_and_admin_can_clear_it(context, monkeypatch):
+    monkeypatch.setattr(config, 'FORUM_GROUP_ID', -100900)
+    await db.save_message_mapping(42, 42, 1, config.FORUM_GROUP_ID, 510, 77, 'user')
     await db.limit_user_temporarily(42, 5)
     monkeypatch.setattr(user_handler.topics, 'current_topic', AsyncMock(return_value=SimpleNamespace(chat_id=config.FORUM_GROUP_ID, thread_id=77)))
-    monkeypatch.setattr(db, 'get_message_mapping_by_user_endpoint', AsyncMock(return_value={
-        'user_id': 42, 'admin_chat_id': config.FORUM_GROUP_ID, 'thread_id': 77,
-    }))
-    sync = AsyncMock(return_value=True)
-    monkeypatch.setattr(user_handler, 'sync_edited_message', sync)
     monkeypatch.setattr(config, 'ENABLE_AI_FILTER', False)
-    update = SimpleNamespace(effective_user=SimpleNamespace(id=42),
-                             edited_message=SimpleNamespace(chat_id=42, message_id=1))
+    context.bot.send_message.return_value = MessageId(511)
+    update = Update.de_json({
+        'update_id': 11, 'edited_message': {
+            'chat': {'id': 42, 'type': 'private'}, 'message_id': 1, 'date': 1000, 'text': 'changed',
+            'from': {'id': 42, 'first_name': 'Sender', 'is_bot': False},
+        },
+    }, None)
     await user_handler._handle_edited_message_now(update, context)
-    sync.assert_not_awaited()
+    context.bot.send_message.assert_not_awaited()
     await unblock_user(42)
     assert await db.delivery_restrictions(42) == (False, False, 0)
     await user_handler._handle_edited_message_now(update, context)
-    sync.assert_awaited_once()
+    context.bot.send_message.assert_awaited_once()
+    sent = context.bot.send_message.await_args.kwargs
+    assert sent['text'] == 'changed [E1]' and sent['reply_parameters'].message_id == 510
+    context.bot.edit_message_text.assert_not_awaited()
 
 
 @pytest.mark.parametrize('kind', ['photo', 'sticker', 'text'])

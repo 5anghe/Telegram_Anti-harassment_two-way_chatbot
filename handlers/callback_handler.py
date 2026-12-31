@@ -120,6 +120,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not isinstance(query.data, str):
         await query.answer()
         return
+    if re.fullmatch(r"edit_label:[0-9]{1,19}", query.data):
+        await query.answer(f"这是原消息的第 {query.data.split(':')[1]} 次已记录编辑。")
+        return
     if query.data.startswith("topic:"):
         from handlers.topic_handler import handle_topic_callback
         return await handle_topic_callback(query, context)

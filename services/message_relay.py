@@ -1,8 +1,12 @@
 import asyncio
+import hashlib
+import json
 import logging
 from typing import Literal, Optional, Sequence
 
 from telegram import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
     InputMediaAnimation,
     InputMediaAudio,
     InputMediaDocument,
@@ -12,7 +16,7 @@ from telegram import (
     MessageId,
     ReplyParameters,
 )
-from telegram.error import BadRequest, NetworkError, RetryAfter
+from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter
 
 from database import models as db
 
@@ -73,7 +77,8 @@ async def _mappings_are_persisted(mappings: Sequence[dict]) -> bool:
             )
             if not (
                 by_user == by_admin
-                and all(by_user.get(key) == value for key, value in expected.items())
+                and all(by_user.get(key) == value for key, value in expected.items()
+                        if key not in {"fingerprint", "source_update_id"})
             ):
                 return False
         return True
@@ -130,7 +135,16 @@ async def _build_reply_parameters(
     ) != admin_endpoint:
         return None
 
-    quote = message.quote
+    # A historical version may no longer match the user's message. For a
+    # current version, allow only a quote within the original body, not its label.
+    quote = None if mapping.get("snapshot_changed") else message.quote
+    if quote and mapping.get("edit_number"):
+        label = f"[E{mapping['edit_number']}]"
+        body = replied_message.text or replied_message.caption or ""
+        body = "" if body == label else body.removesuffix(f" {label}")
+        # Telegram's quote positions count UTF-16 code units, not Python characters.
+        if not body.encode("utf-16-le").startswith(quote.text.encode("utf-16-le"), 2 * quote.position):
+            quote = None
     return ReplyParameters(
         message_id=_counterpart_id(mapping, source_side),
         allow_sending_without_reply=True,
@@ -207,6 +221,7 @@ async def relay_message(
     user_id: int,
     source_side: RelaySide,
     destination_thread_id: Optional[int] = None,
+    source_update_ids: dict[int, int] | None = None,
 ) -> MessageId:
     existing = await _get_mapping(message, user_id, source_side)
     if existing:
@@ -214,6 +229,7 @@ async def relay_message(
             raise ValueError("消息端点已属于其他用户")
         return MessageId(_counterpart_id(existing, source_side))
 
+    fingerprint = edit_fingerprint(message) if source_side == "user" else None
     reply_parameters = await _build_reply_parameters(message, user_id, source_side, destination_chat_id, destination_thread_id)
     copied = await _copy_with_reply_fallback(
         bot=bot,
@@ -230,6 +246,8 @@ async def relay_message(
         destination_thread_id=destination_thread_id,
         user_id=user_id,
         source_side=source_side,
+        fingerprint=fingerprint,
+        source_update_ids=source_update_ids,
     )
 
     try:
@@ -258,6 +276,8 @@ def _mapping_for_copy(
     destination_thread_id: Optional[int],
     user_id: int,
     source_side: RelaySide,
+    fingerprint: bytes | None,
+    source_update_ids: dict[int, int] | None = None,
 ) -> dict:
     if source_side == "user":
         return {
@@ -268,6 +288,8 @@ def _mapping_for_copy(
             "admin_message_id": copied_message_id,
             "thread_id": destination_thread_id,
             "origin_side": "user",
+            "fingerprint": fingerprint,
+            "source_update_id": (source_update_ids or {}).get(message.message_id),
         }
     return {
         "user_id": user_id,
@@ -280,14 +302,14 @@ def _mapping_for_copy(
     }
 
 
-def _editable_media(message: Message):
+def _media_params(message: Message):
     common = {
         "caption": message.caption,
         "caption_entities": message.caption_entities,
     }
 
     if message.photo:
-        return InputMediaPhoto(
+        return "photo", dict(
             media=message.photo[-1].file_id,
             has_spoiler=message.has_media_spoiler,
             show_caption_above_media=message.show_caption_above_media,
@@ -295,7 +317,7 @@ def _editable_media(message: Message):
         )
     if message.video:
         cover = message.video.cover
-        return InputMediaVideo(
+        return "video", dict(
             media=message.video.file_id,
             width=message.video.width,
             height=message.video.height,
@@ -307,7 +329,7 @@ def _editable_media(message: Message):
             **common,
         )
     if message.animation:
-        return InputMediaAnimation(
+        return "animation", dict(
             media=message.animation.file_id,
             width=message.animation.width,
             height=message.animation.height,
@@ -317,7 +339,7 @@ def _editable_media(message: Message):
             **common,
         )
     if message.audio:
-        return InputMediaAudio(
+        return "audio", dict(
             media=message.audio.file_id,
             duration=message.audio.duration,
             performer=message.audio.performer,
@@ -325,11 +347,108 @@ def _editable_media(message: Message):
             **common,
         )
     if message.document:
-        return InputMediaDocument(
+        return "document", dict(
             media=message.document.file_id,
             **common,
         )
-    return None
+    if message.voice:
+        return "voice", dict(media=message.voice.file_id, duration=message.voice.duration, **common)
+    if message.video_note:
+        return "video_note", dict(media=message.video_note.file_id)
+    return None, {}
+
+
+def _editable_media(message: Message):
+    kind, params = _media_params(message)
+    media_class = {
+        "photo": InputMediaPhoto, "video": InputMediaVideo,
+        "animation": InputMediaAnimation, "audio": InputMediaAudio, "document": InputMediaDocument,
+    }.get(kind)
+    return media_class(**params) if media_class else None
+
+
+def edit_fingerprint(message: Message) -> bytes | None:
+    """Ignore preview refreshes and expiring file references, but include formatting."""
+    if message.text is not None:
+        data = ["text", message.text, [entity.to_dict() for entity in getattr(message, "entities", ())]]
+    else:
+        kind, _ = _media_params(message)
+        if not kind:
+            return None
+        media = message.photo[-1] if kind == "photo" else getattr(message, kind)
+        data = [kind, media.file_unique_id, message.caption or "",
+                [entity.to_dict() for entity in message.caption_entities],
+                bool(message.has_media_spoiler), bool(message.show_caption_above_media)]
+        if kind == "video":
+            data.extend([media.cover[-1].file_unique_id if media.cover else None,
+                         media.to_dict().get("start_timestamp")])
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).digest()
+
+
+def _marked_body(body: str, limit: int, number: int, params: dict) -> str:
+    label = f"[E{number}]"
+    marked = f"{body} {label}" if body else label
+    if len(marked) <= limit:
+        return marked
+    params["reply_markup"] = InlineKeyboardMarkup([[
+        InlineKeyboardButton(label, callback_data=f"edit_label:{number}"),
+    ]])
+    return body
+
+
+async def _send_edit_snapshot(bot, message: Message, mapping: dict, number: int):
+    params = dict(
+        chat_id=mapping["admin_chat_id"], message_thread_id=mapping["thread_id"],
+        reply_parameters=ReplyParameters(
+            message_id=mapping["admin_message_id"], allow_sending_without_reply=False,
+        ),
+    )
+    if message.text is not None:
+        text = _marked_body(message.text, 4096, number, params)
+        return await bot.send_message(
+            text=text, entities=message.entities, link_preview_options=message.link_preview_options, **params,
+        )
+    kind, media = _media_params(message)
+    media[kind] = media.pop("media")
+    caption = _marked_body(message.caption or "", 0 if kind == "video_note" else 1024, number, params)
+    if kind != "video_note":
+        media["caption"] = caption
+    return await getattr(bot, f"send_{kind}")(**media, **params)
+
+
+async def append_user_edit(bot, message: Message, mapping: dict, update_id: int) -> bool:
+    """Non-idempotent send: never retry an ambiguous network error or fall back to another target."""
+    mapping_id = mapping["id"]
+    number = await db.reserve_edit_number(mapping_id, update_id)
+    try:
+        sent = await _send_edit_snapshot(bot, message, mapping, number)
+    except (BadRequest, Forbidden, RetryAfter) as error:
+        logger.warning("Telegram 拒绝编辑记录 %s:%s: %s", mapping_id, number, error)
+        await db.finish_user_edit(mapping_id, update_id, None)
+        return False
+    except Exception:
+        logger.exception("无法确认编辑记录 %s:%s 是否送达，不自动重发", mapping_id, number)
+        return False
+
+    try:
+        await db.finish_user_edit(mapping_id, update_id, sent.message_id)
+        return True
+    except Exception:
+        logger.exception("编辑记录 %s:%s 保存失败，检查提交状态", mapping_id, number)
+        chat_id = mapping["admin_chat_id"]
+        try:
+            saved = await db.get_message_mapping_by_admin_endpoint(chat_id, sent.message_id)
+            if saved:
+                return saved["id"] == mapping_id and saved.get("edit_number") == number
+        except Exception:
+            logger.exception("无法读取编辑记录提交状态")
+        if sent.message_id != mapping["admin_message_id"]:
+            try:
+                await bot.delete_message(chat_id, sent.message_id)
+                await db.finish_user_edit(mapping_id, update_id, None)
+            except Exception:
+                logger.exception("编辑记录 %s:%s 回滚失败", mapping_id, number)
+        return False
 
 
 async def _send_media_group_with_reply_fallback(
@@ -365,6 +484,7 @@ async def relay_media_group(
     user_id: int,
     source_side: RelaySide,
     destination_thread_id: Optional[int] = None,
+    source_update_ids: dict[int, int] | None = None,
 ) -> tuple[MessageId, ...]:
     ordered_messages = sorted(messages, key=lambda item: item.message_id)
     if not ordered_messages:
@@ -376,6 +496,7 @@ async def relay_media_group(
             destination_chat_id=destination_chat_id,
             destination_thread_id=destination_thread_id,
             user_id=user_id,
+            source_update_ids=source_update_ids,
             source_side=source_side,
         )
         return (copied,)
@@ -405,6 +526,7 @@ async def relay_media_group(
             for mapping in existing_mappings
         )
 
+    fingerprints = [edit_fingerprint(item) if source_side == "user" else None for item in ordered_messages]
     reply_parameters = await _build_reply_parameters(
         ordered_messages[0],
         user_id,
@@ -468,8 +590,10 @@ async def relay_media_group(
             destination_thread_id=destination_thread_id,
             user_id=user_id,
             source_side=source_side,
+            fingerprint=fingerprint,
+            source_update_ids=source_update_ids,
         )
-        for message, copied in zip(ordered_messages, copied_messages)
+        for message, copied, fingerprint in zip(ordered_messages, copied_messages, fingerprints)
     ]
     try:
         await db.save_message_mappings(mappings)
@@ -503,8 +627,11 @@ async def sync_edited_message(
     user_id: int,
     source_side: RelaySide,
 ) -> bool:
+    """Only admin replies and live locations can still be changed in place."""
+    if source_side == "user" and not message.location:
+        return False
     mapping = await _get_mapping(message, user_id, source_side)
-    if not mapping or mapping["user_id"] != user_id:
+    if not mapping or mapping["user_id"] != user_id or mapping["origin_side"] != source_side:
         return False
 
     if source_side == "admin" and (mapping["thread_id"] != message.message_thread_id

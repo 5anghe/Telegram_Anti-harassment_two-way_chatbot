@@ -17,7 +17,9 @@ from services.media_group_buffer import (
     has_active_queue,
     replace_buffered_update,
 )
-from services.message_relay import UncopyableSource, relay_media_group, relay_message, sync_edited_message
+from services.message_relay import (
+    UncopyableSource, append_user_edit, edit_fingerprint, relay_media_group, relay_message, sync_edited_message,
+)
 from utils.media_converter import sticker_to_image
 from services.rate_limiter import rate_limiter
 from config import config
@@ -241,6 +243,10 @@ async def _forward_verified_messages(
     async def send(thread_id):
         relay_args = dict(bot=context.bot, destination_chat_id=config.FORUM_GROUP_ID,
                           destination_thread_id=thread_id, user_id=user_id, source_side="user")
+        buffered_edits = {item.effective_message.message_id: item.update_id
+                          for item in updates if getattr(item, "edited_message", None)}
+        if buffered_edits:
+            relay_args["source_update_ids"] = buffered_edits
         if len(messages) > 1 and messages[0].media_group_id:
             copies = await relay_media_group(messages=messages, **relay_args)
             return copies[0].message_id
@@ -522,7 +528,7 @@ async def _handle_edited_message_now(
         message.chat_id,
         message.message_id,
     )
-    if not mapping or mapping["user_id"] != user.id:
+    if not mapping or mapping["user_id"] != user.id or mapping["origin_side"] != "user":
         return
 
     try:
@@ -541,6 +547,14 @@ async def _handle_edited_message_now(
 async def _sync_user_edit(update, context, mapping, operation):
     message = update.edited_message
     user = update.effective_user
+    fingerprint = edit_fingerprint(message)
+    if fingerprint is not None:
+        if not await db.observe_user_edit(mapping, update.update_id, fingerprint):
+            return
+        over_limit, warned_revision = await rate_limiter.check_user_rate_limit(user.id)
+        if over_limit:
+            await _handle_excess_message(message, context, user.id, warned_revision)
+            return
     if not await _message_passes_moderation(
         message,
         context,
@@ -554,7 +568,7 @@ async def _sync_user_edit(update, context, mapping, operation):
                 text="用户对这条消息的编辑未通过内容审查，当前仍保留上一版本。",
                 reply_parameters=ReplyParameters(
                     message_id=mapping["admin_message_id"],
-                    allow_sending_without_reply=True,
+                    allow_sending_without_reply=False,
                 ),
             )
         except Exception:
@@ -562,12 +576,12 @@ async def _sync_user_edit(update, context, mapping, operation):
         return
 
     await operation.ensure()
-    synced = await sync_edited_message(
-        bot=context.bot,
-        message=message,
-        user_id=user.id,
-        source_side="user",
-    )
+    if message.location:
+        synced = await sync_edited_message(context.bot, message, user.id, source_side="user")
+    elif fingerprint is not None:
+        synced = await append_user_edit(context.bot, message, mapping, update.update_id)
+    else:
+        synced = False
     if not synced:
         await message.reply_text(
             "这次编辑未能同步到管理员侧，请稍后再次编辑或重新发送。",

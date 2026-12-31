@@ -134,6 +134,26 @@ class DatabaseManager:
         await db.execute(
             'CREATE INDEX IF NOT EXISTS idx_message_mappings_thread ON message_mappings(thread_id)'
         )
+        # Version 0 is the original snapshot. Observed edits have no number
+        # until approved; an unconfirmed send keeps its reserved number.
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS message_edit_events (
+                id INTEGER PRIMARY KEY,
+                mapping_id INTEGER NOT NULL REFERENCES message_mappings(id) ON DELETE CASCADE,
+                update_id INTEGER,
+                fingerprint BLOB NOT NULL,
+                edit_number INTEGER,
+                admin_chat_id INTEGER NOT NULL,
+                admin_message_id INTEGER,
+                UNIQUE (mapping_id, update_id),
+                UNIQUE (mapping_id, edit_number),
+                UNIQUE (admin_chat_id, admin_message_id)
+            )
+        ''')
+        await db.execute('''
+            CREATE INDEX IF NOT EXISTS idx_message_edit_events_latest
+            ON message_edit_events(mapping_id, id)
+        ''')
 
     async def create_blacklist_table(self, db):
         await db.execute('''

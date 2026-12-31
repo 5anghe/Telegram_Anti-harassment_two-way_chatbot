@@ -140,6 +140,8 @@ async def test_user_to_admin_reply_preserves_mapped_target_and_text_quote(monkey
         admin_message_id=502,
         thread_id=THREAD_ID,
         origin_side="user",
+        fingerprint=message_relay.edit_fingerprint(source),
+        source_update_id=None,
     )
 
 
@@ -628,20 +630,20 @@ async def test_partial_media_group_copy_is_deleted_and_never_mapped(monkeypatch,
 
 
 @pytest.mark.asyncio
-async def test_text_edit_dispatches_to_mapped_admin_message(monkeypatch):
+async def test_text_edit_preserves_admin_entities_and_preview(monkeypatch):
     entities = (MessageEntity(MessageEntity.ITALIC, offset=0, length=6),)
     preview = LinkPreviewOptions(is_disabled=True)
     source = _message(
-        chat_id=USER_CHAT_ID,
-        message_id=101,
+        chat_id=ADMIN_CHAT_ID, message_thread_id=THREAD_ID,
+        message_id=501,
         text="edited",
         entities=entities,
         link_preview_options=preview,
     )
     monkeypatch.setattr(
         message_relay.db,
-        "get_message_mapping_by_user_endpoint",
-        AsyncMock(return_value=_mapping()),
+        "get_message_mapping_by_admin_endpoint",
+        AsyncMock(return_value=_mapping(origin_side="admin")),
     )
     bot = AsyncMock()
 
@@ -649,13 +651,13 @@ async def test_text_edit_dispatches_to_mapped_admin_message(monkeypatch):
         bot=bot,
         message=source,
         user_id=USER_ID,
-        source_side="user",
+        source_side="admin",
     )
 
     assert synced is True
     bot.edit_message_text.assert_awaited_once_with(
-        chat_id=ADMIN_CHAT_ID,
-        message_id=501,
+        chat_id=USER_CHAT_ID,
+        message_id=101,
         text="edited",
         entities=entities,
         link_preview_options=preview,
@@ -668,14 +670,14 @@ async def test_text_edit_dispatches_to_mapped_admin_message(monkeypatch):
 async def test_text_edit_retries_network_error_then_succeeds(monkeypatch):
     monkeypatch.setattr(message_relay, "_EDIT_RETRY_DELAYS", (0, 0))
     source = _message(
-        chat_id=USER_CHAT_ID,
-        message_id=101,
+        chat_id=ADMIN_CHAT_ID, message_thread_id=THREAD_ID,
+        message_id=501,
         text="edited after retry",
     )
     monkeypatch.setattr(
         message_relay.db,
-        "get_message_mapping_by_user_endpoint",
-        AsyncMock(return_value=_mapping()),
+        "get_message_mapping_by_admin_endpoint",
+        AsyncMock(return_value=_mapping(origin_side="admin")),
     )
     bot = AsyncMock()
     bot.edit_message_text.side_effect = [
@@ -687,7 +689,7 @@ async def test_text_edit_retries_network_error_then_succeeds(monkeypatch):
         bot=bot,
         message=source,
         user_id=USER_ID,
-        source_side="user",
+        source_side="admin",
     )
 
     assert synced is True
@@ -699,14 +701,14 @@ async def test_text_edit_retries_network_error_then_succeeds(monkeypatch):
 async def test_retry_message_not_modified_counts_as_success(monkeypatch):
     monkeypatch.setattr(message_relay, "_EDIT_RETRY_DELAYS", (0, 0))
     source = _message(
-        chat_id=USER_CHAT_ID,
-        message_id=101,
+        chat_id=ADMIN_CHAT_ID, message_thread_id=THREAD_ID,
+        message_id=501,
         text="possibly applied before disconnect",
     )
     monkeypatch.setattr(
         message_relay.db,
-        "get_message_mapping_by_user_endpoint",
-        AsyncMock(return_value=_mapping()),
+        "get_message_mapping_by_admin_endpoint",
+        AsyncMock(return_value=_mapping(origin_side="admin")),
     )
     bot = AsyncMock()
     bot.edit_message_text.side_effect = [
@@ -718,7 +720,7 @@ async def test_retry_message_not_modified_counts_as_success(monkeypatch):
         bot=bot,
         message=source,
         user_id=USER_ID,
-        source_side="user",
+        source_side="admin",
     )
 
     assert synced is True
@@ -729,14 +731,14 @@ async def test_retry_message_not_modified_counts_as_success(monkeypatch):
 async def test_text_edit_returns_false_after_network_retries_are_exhausted(monkeypatch):
     monkeypatch.setattr(message_relay, "_EDIT_RETRY_DELAYS", (0, 0))
     source = _message(
-        chat_id=USER_CHAT_ID,
-        message_id=101,
+        chat_id=ADMIN_CHAT_ID, message_thread_id=THREAD_ID,
+        message_id=501,
         text="never delivered",
     )
     monkeypatch.setattr(
         message_relay.db,
-        "get_message_mapping_by_user_endpoint",
-        AsyncMock(return_value=_mapping()),
+        "get_message_mapping_by_admin_endpoint",
+        AsyncMock(return_value=_mapping(origin_side="admin")),
     )
     bot = AsyncMock()
     bot.edit_message_text.side_effect = NetworkError("network unavailable")
@@ -745,7 +747,7 @@ async def test_text_edit_returns_false_after_network_retries_are_exhausted(monke
         bot=bot,
         message=source,
         user_id=USER_ID,
-        source_side="user",
+        source_side="admin",
     )
 
     assert synced is False
@@ -794,7 +796,7 @@ async def test_admin_text_edit_dispatches_to_mapped_user_message(monkeypatch):
     monkeypatch.setattr(
         message_relay.db,
         "get_message_mapping_by_admin_endpoint",
-        AsyncMock(return_value=_mapping(admin_message_id=502)),
+        AsyncMock(return_value=_mapping(admin_message_id=502, origin_side="admin")),
     )
     bot = AsyncMock()
 
@@ -887,8 +889,8 @@ async def test_stopped_live_location_stops_counterpart(monkeypatch):
 
 def _photo_message():
     return _message(
-        chat_id=USER_CHAT_ID,
-        message_id=101,
+        chat_id=ADMIN_CHAT_ID, message_thread_id=THREAD_ID,
+        message_id=501,
         photo=(PhotoSize("photo-id", "photo-unique", 640, 480),),
         caption="photo caption",
         caption_entities=(MessageEntity(MessageEntity.BOLD, 0, 5),),
@@ -899,8 +901,8 @@ def _photo_message():
 
 def _video_message():
     return _message(
-        chat_id=USER_CHAT_ID,
-        message_id=101,
+        chat_id=ADMIN_CHAT_ID, message_thread_id=THREAD_ID,
+        message_id=501,
         video=Video("video-id", "video-unique", 640, 480, 12),
         caption="video caption",
     )
@@ -913,8 +915,8 @@ async def test_video_edit_preserves_cover_and_start_timestamp(monkeypatch):
         PhotoSize("cover-large", "cover-large-unique", 1280, 720),
     )
     source = _message(
-        chat_id=USER_CHAT_ID,
-        message_id=101,
+        chat_id=ADMIN_CHAT_ID, message_thread_id=THREAD_ID,
+        message_id=501,
         video=Video(
             "video-id",
             "video-unique",
@@ -928,8 +930,8 @@ async def test_video_edit_preserves_cover_and_start_timestamp(monkeypatch):
     )
     monkeypatch.setattr(
         message_relay.db,
-        "get_message_mapping_by_user_endpoint",
-        AsyncMock(return_value=_mapping()),
+        "get_message_mapping_by_admin_endpoint",
+        AsyncMock(return_value=_mapping(origin_side="admin")),
     )
     bot = AsyncMock()
 
@@ -937,7 +939,7 @@ async def test_video_edit_preserves_cover_and_start_timestamp(monkeypatch):
         bot=bot,
         message=source,
         user_id=USER_ID,
-        source_side="user",
+        source_side="admin",
     )
 
     assert synced is True
@@ -949,8 +951,8 @@ async def test_video_edit_preserves_cover_and_start_timestamp(monkeypatch):
 
 def _animation_message():
     return _message(
-        chat_id=USER_CHAT_ID,
-        message_id=101,
+        chat_id=ADMIN_CHAT_ID, message_thread_id=THREAD_ID,
+        message_id=501,
         animation=Animation("animation-id", "animation-unique", 320, 240, 4),
         caption="animation caption",
     )
@@ -958,8 +960,8 @@ def _animation_message():
 
 def _audio_message():
     return _message(
-        chat_id=USER_CHAT_ID,
-        message_id=101,
+        chat_id=ADMIN_CHAT_ID, message_thread_id=THREAD_ID,
+        message_id=501,
         audio=Audio(
             "audio-id",
             "audio-unique",
@@ -973,8 +975,8 @@ def _audio_message():
 
 def _document_message():
     return _message(
-        chat_id=USER_CHAT_ID,
-        message_id=101,
+        chat_id=ADMIN_CHAT_ID, message_thread_id=THREAD_ID,
+        message_id=501,
         document=Document("document-id", "document-unique", file_name="file.txt"),
         caption="document caption",
     )
@@ -999,8 +1001,8 @@ async def test_editable_media_dispatches_as_input_media(
 ):
     monkeypatch.setattr(
         message_relay.db,
-        "get_message_mapping_by_user_endpoint",
-        AsyncMock(return_value=_mapping()),
+        "get_message_mapping_by_admin_endpoint",
+        AsyncMock(return_value=_mapping(origin_side="admin")),
     )
     bot = AsyncMock()
 
@@ -1008,14 +1010,14 @@ async def test_editable_media_dispatches_as_input_media(
         bot=bot,
         message=message_factory(),
         user_id=USER_ID,
-        source_side="user",
+        source_side="admin",
     )
 
     assert synced is True
     bot.edit_message_media.assert_awaited_once()
     kwargs = bot.edit_message_media.await_args.kwargs
-    assert kwargs["chat_id"] == ADMIN_CHAT_ID
-    assert kwargs["message_id"] == 501
+    assert kwargs["chat_id"] == USER_CHAT_ID
+    assert kwargs["message_id"] == 101
     assert isinstance(kwargs["media"], expected_type)
     assert kwargs["media"].media == expected_file_id
     bot.edit_message_text.assert_not_awaited()
@@ -1037,7 +1039,7 @@ async def test_voice_caption_edit_dispatches_to_edit_message_caption(monkeypatch
     monkeypatch.setattr(
         message_relay.db,
         "get_message_mapping_by_admin_endpoint",
-        AsyncMock(return_value=_mapping(admin_message_id=502)),
+        AsyncMock(return_value=_mapping(admin_message_id=502, origin_side="admin")),
     )
     bot = AsyncMock()
 
