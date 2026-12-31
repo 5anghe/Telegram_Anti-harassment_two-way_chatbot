@@ -1,6 +1,8 @@
 # 部署与维护
 
-第一次安装可以先看[首页的快速部署](../README.md#快速部署)。已经装好了，按你想做的事往下找。
+[快速部署](../README.md#快速部署) · [使用与管理](usage.md) · [更新机器人](../README.md#更新机器人)
+
+脚本、单文件 Compose 和 Docker Run 使用同一个[公开镜像](https://github.com/5anghe/Telegram_Anti-harassment_two-way_chatbot/pkgs/container/tg-antiharassment-bot)，支持 `amd64` 和 `arm64`。安装前请准备好 Bot Token、管理员个人 ID 和管理群 ID。[获取 ID](#获取-id)
 
 - **换一种安装方式**　[Docker Run](#docker-run) · [单文件 Compose](#单文件-compose) · [交互脚本](#交互脚本) · [仓库 `.env` Compose](#仓库-env-compose) · [源码 Compose](#源码-compose) · [Python venv](#python-venv) · [1Panel](#1panel)
 - **改设置或更新**　[修改配置后重载](#修改配置后重载) · [配置 Turnstile](#配置-turnstile) · [自动更新](#自动更新) · [镜像版本](#镜像版本) · [发布说明](#ghcr-发布)
@@ -8,7 +10,31 @@
 
 下面的命令在 Linux 上运行。切换安装方式前，先停掉旧机器人。同一个 Token 同时只能有一个机器人收消息，同一份数据库也只给它用。
 
-首页三种安装方式都把服务器上的数据目录挂载到容器的 `/app/data`，数据库默认是里面的 `bot.db`。如果改过 `DATABASE_PATH`，请确保新位置也在挂载目录里。正在进行的验证和还没转发的消息只保存在内存里，重启后可能需要用户重发。
+脚本、单文件 Compose 和 Docker Run 都把服务器上的数据目录挂载到容器的 `/app/data`，数据库默认是里面的 `bot.db`。如果改过 `DATABASE_PATH`，请确保新位置也在挂载目录里。正在进行的验证和还没转发的消息只保存在内存里，重启后可能需要用户重发。
+
+## 获取 ID
+
+机器人启动后，使用个人身份在管理群发送 `/getid`，记录返回的用户 ID 和群组 ID。其他管理员可私聊机器人发送 `/getid` 获取个人 ID。
+
+### 首次部署前获取 ID
+
+在服务器的 Bash 终端启动临时容器。按提示粘贴 Token 并按回车键，输入内容不会回显。已使用该 Token 运行机器人的部署可直接发送 `/getid`，跳过临时容器步骤。
+
+```bash
+(
+  read -rsp 'Bot Token ' BOT_TOKEN && printf '\n' &&
+  export BOT_TOKEN &&
+  docker run --rm -d --name tgbot-getid \
+    -e BOT_TOKEN -e ENABLE_AI_FILTER=false -v /app/data \
+    ghcr.io/5anghe/tg-antiharassment-bot:latest
+)
+```
+
+用个人身份在管理群里发 `/getid`，记下两个数字，群 ID 开头的负号也要保留。然后回到服务器，停掉临时容器，再继续安装。
+
+```bash
+docker stop tgbot-getid
+```
 
 ## 镜像版本
 
@@ -35,11 +61,43 @@
 
 ## Docker Run
 
-首次部署使用 [README 的 Docker Run 命令](../README.md#docker-run)。直接通过 `-e` 传入配置时，后续需用相同参数重建容器，`docker restart` 会继续使用旧配置。也可按下面的高级方式维护 `--env-file`。
+以下示例用 `-e` 传入配置。将 `ADMIN_IDS` 和 `FORUM_GROUP_ID` 替换为实际值，运行时输入 Token。使用 `.env` 文件部署可参阅 [Docker Run](../README.md#docker-run)。
+
+```bash
+mkdir -p telegram-chatbot-run/data && cd telegram-chatbot-run
+```
+
+```bash
+(
+  read -rsp 'Bot Token ' bot_token && printf '\n' &&
+  docker run -d --name TG-Antiharassment-Bot --restart unless-stopped \
+    -e BOT_TOKEN="$bot_token" \
+    -e ADMIN_IDS="123456789,987654321" \
+    -e FORUM_GROUP_ID="-1001234567890" \
+    -e ENABLE_AI_FILTER=false \
+    --mount "type=bind,source=$PWD/data,target=/app/data" \
+    ghcr.io/5anghe/tg-antiharassment-bot:latest
+)
+```
+
+启动后请[开启验证并试发消息](usage.md#首次验证与收发测试)。要换 Token、管理员或群 ID，请按下面的步骤重建容器。`docker restart` 会继续使用旧配置。
+
+### 使用 .env 文件重建容器
+
+以下步骤适用于 [README 的 Docker Run 示例](../README.md#docker-run)。修改 `.env` 并保存后，在原部署目录重建容器。命令沿用原镜像和数据目录，保留已停止的旧容器。自定义部署须同时保留原端口、环境变量和挂载，详见[替换容器](#更新或替换-docker-run-容器)。
+
+```bash
+cd ~/tg-bot-data && test -f .env && test -d data &&
+image=$(docker inspect --type container --format '{{.Image}}' TG-Antiharassment-Bot) &&
+docker stop TG-Antiharassment-Bot &&
+docker rename TG-Antiharassment-Bot "TG-Antiharassment-Bot-$(date +%s)" &&
+docker run -d --name TG-Antiharassment-Bot --restart unless-stopped \
+  --env-file .env -v "$PWD/data:/app/data" "$image"
+```
 
 ### 更新或替换 Docker Run 容器
 
-先[备份数据库](#备份与回滚)。即使忘记启动时在哪个目录，也可查询旧容器的 bind mount 路径。以下命令在同一个 Bash 会话执行。
+先[备份数据库](#备份与回滚)，再查询旧容器的挂载路径。以下命令在同一个 Bash 会话中执行。
 
 ```bash
 data_dir=$(docker inspect --type container --format '{{range .Mounts}}{{if and (eq .Type "bind") (eq .Destination "/app/data")}}{{.Source}}{{end}}{{end}}' TG-Antiharassment-Bot)
@@ -59,7 +117,7 @@ image=ghcr.io/5anghe/tg-antiharassment-bot:latest
 docker pull "$image"
 ```
 
-把示例 ID 换成实际值，按提示输入 Token。只改一项时，其余两项继续填原值。下面以快速部署的参数为例。如原部署另有端口、环境变量或挂载，也在新命令中保留。旧容器会停止并改名，留作回退。
+把示例 ID 换成实际值，按提示输入 Token。只改一项时，其余两项继续填原值。以下示例使用本节的 `-e` 参数。如原部署另有端口、环境变量或挂载，也在新命令中保留。旧容器会停止并改名，留作回退。
 
 ```bash
 (
@@ -120,28 +178,51 @@ docker run -d --name TG-Antiharassment-Bot --restart unless-stopped \
 
 ## 单文件 Compose
 
-使用 [README 的单文件示例](../README.md#单文件-compose)。修改三项 Telegram 配置时，在原目录编辑 `docker-compose.yml` 中的 `environment` 后执行 `docker compose up -d`。更新时执行 `docker compose up -d --pull always`。服务名、容器名 `TG-Antiharassment-Bot` 和 `./data:/app/data` 挂载请沿用原值。
+在空目录新建 `docker-compose.yml`，将 Token、管理员 ID 和群 ID 替换为实际值，保留引号。
+
+```yaml
+services:
+  TG-Antiharassment-Bot:
+    container_name: TG-Antiharassment-Bot
+    image: ghcr.io/5anghe/tg-antiharassment-bot:latest
+    restart: unless-stopped
+    environment:
+      BOT_TOKEN: "替换为机器人的令牌"
+      ADMIN_IDS: "123456789,987654321"
+      FORUM_GROUP_ID: "-1001234567890"
+      ENABLE_AI_FILTER: "false"
+    volumes:
+      - ./data:/app/data
+```
+
+在同一目录运行下面的命令。这个文件里有 Token，请妥善保管。
+
+```bash
+chmod 600 docker-compose.yml && docker compose up -d
+```
+
+启动后请[开启验证并试发消息](usage.md#首次验证与收发测试)。改配置时编辑原文件里的 `environment`，运行 `docker compose up -d`。更新时运行 `docker compose up -d --pull always`。保留原来的容器名和 `./data:/app/data`。
 
 单文件编排直接在 `environment` 维护配置。若自行加了 `env_file`，显式写在 `environment` 的同名变量优先，即使写成了空值。已有 `.env` 编排请继续按下文更新，避免用单文件示例覆盖原编排。启用 Turnstile 可在 `environment` 追加相关变量，并参照[仓库编排](../docker-compose.yml)加入回环端口映射。[接入 Turnstile](#配置-turnstile)
 
 ## 交互脚本
 
-按 [README 的命令](../README.md#交互脚本)下载并运行脚本。需要 Linux、Bash、Python 3.8 或更新版本，以及支持 `docker compose config --no-env-resolution --format json` 的 Docker Compose v2。安装时只需输入 Bot Token、管理员 ID 和群 ID。默认部署目录为 `$HOME/tg-bot-data`，可用 `TGBOT_DIR` 指定绝对路径。后续用同一账号和同一目录管理。
+按 [脚本安装步骤](../README.md#脚本安装推荐)下载并运行脚本。需要 Linux、Bash、Python 3.8 或更新版本，以及支持 `docker compose config --no-env-resolution --format json` 的 Docker Compose v2。安装时只需输入 Bot Token、管理员 ID 和群 ID。默认部署目录为 `$HOME/tg-bot-data`，可用 `TGBOT_DIR` 指定绝对路径。后续用同一账号和同一目录管理。
 
 ```bash
-TGBOT_DIR="$HOME/my-tg-bot" bash tgbot.sh
+TGBOT_DIR="$HOME/my-tg-bot" bash ~/tgbot.sh
 ```
 
 标准编排默认绑定宿主机的 `127.0.0.1:8080`，即使尚未启用 Turnstile 也会占用该端口。若已有服务在用 `8080`，可用 `TURNSTILE_BIND_PORT` 指定一个空闲端口，按下例运行脚本，再选 `1 安装`。脚本会把所选端口写入 `.env`，后续运行无需重复传入。配置 HTTPS 反代时使用实际宿主机端口，容器内端口仍为 `8080`。
 
 ```bash
-TURNSTILE_BIND_PORT=18080 bash tgbot.sh
+TURNSTILE_BIND_PORT=18080 bash ~/tgbot.sh
 ```
 
 当部署账号有 `/usr/local/bin` 的写权限时，可安装快捷命令。之后用同一账号执行 `tgbot`，自定义目录时继续传入相同的 `TGBOT_DIR`。
 
 ```bash
-install -m 755 tgbot.sh /usr/local/bin/tgbot && tgbot
+install -m 755 ~/tgbot.sh /usr/local/bin/tgbot && tgbot
 ```
 
 脚本管理标准 GHCR `.env` 编排。已有 Docker Run 或单文件 `environment` 编排请继续用各自的命令维护。切换到脚本前请先看[迁移](#迁移)。
@@ -167,7 +248,7 @@ install -m 755 tgbot.sh /usr/local/bin/tgbot && tgbot
 
 ### 用菜单维护已有部署
 
-下次运行 `bash tgbot.sh` 或已安装的 `tgbot` 即可查看状态。已有标准 GHCR `.env` 编排时，先确认菜单显示的目录和容器状态，再选择维护操作，无需重新安装。脚本要求 Compose 通过 `BOT_IMAGE_TAG` 选择镜像标签，并使用当前目录的 `.env` 和 `./data`。如果首装因端口占用失败且配置已生成，改 `.env` 中的 `TURNSTILE_BIND_PORT` 后选 `3` 启动。
+下次运行 `bash ~/tgbot.sh` 或已安装的 `tgbot` 即可查看状态。已有标准 GHCR `.env` 编排时，先确认菜单显示的目录和容器状态，再选择维护操作，无需重新安装。脚本要求 Compose 通过 `BOT_IMAGE_TAG` 选择镜像标签，并使用当前目录的 `.env` 和 `./data`。如果首装因端口占用失败且配置已生成，改 `.env` 中的 `TURNSTILE_BIND_PORT` 后选 `3` 启动。
 
 - **修改配置**。菜单 `7` 至 `11` 写入 `.env`，存在容器时会重建容器并保留原来的运行或停止状态。运行中的机器人会短暂中断。Token 格式正确也可能已过期，修改后请检查菜单 `6` 并向机器人发送 `/getid`。分享日志前仍需检查用户信息和密钥。
 - **Turnstile**。菜单 `10` 依次填写 HTTPS `/verify` 地址、站点密钥和秘密密钥，三项留空可清除配置。如果 Compose 的 `environment` 固定了 `TURNSTILE_WEBAPP_URL`，输入的地址必须与之相同。换域名时先调整该覆盖值和反向代理。
@@ -178,25 +259,24 @@ install -m 755 tgbot.sh /usr/local/bin/tgbot && tgbot
 
 ## 仓库 `.env` Compose
 
-在新部署目录下载标准编排和环境文件示例。安装 Docker Compose v2 和 `curl` 后执行以下命令。
+安装 Docker Compose v2 和 curl。以下命令将仓库的 `docker-compose.yml` 和 [`.env.example`](../.env.example) 下载到新目录，并将模板保存为 `.env`。
 
 ```bash
-mkdir -p telegram-chatbot/data && cd telegram-chatbot
-umask 077
 base=https://raw.githubusercontent.com/5anghe/Telegram_Anti-harassment_two-way_chatbot/main
+mkdir -m 700 ~/tg-bot-data && cd ~/tg-bot-data &&
 curl -fsSL "$base/docker-compose.yml" -o docker-compose.yml &&
-curl -fsSL "$base/.env.example" -o .env.example &&
-cp -n .env.example .env && chmod 600 .env
-nano .env
+curl -fsSL "$base/.env.example" -o .env &&
+chmod 600 .env && nano .env
 ```
 
-在 `.env` 填写三项，示例中的其他默认值可用于本地题库。Token 和密钥只保存在部署端。暂时不知道 ID 时可留空两项并用 [`/getid`](../README.md#获取-id) 获取。
+已克隆仓库的用户可直接在仓库根目录执行以下命令，跳过下载步骤。已有 `.env` 时直接编辑原文件。
 
-```dotenv
-BOT_TOKEN=替换为机器人的令牌
-ADMIN_IDS=123456789,987654321
-FORUM_GROUP_ID=-1001234567890
+```bash
+cp -n .env.example .env
+chmod 600 .env && nano .env
 ```
+
+首次部署只需修改 `BOT_TOKEN`、`FORUM_GROUP_ID` 和 `ADMIN_IDS`。[获取管理员和群 ID](#获取-id) 后保存配置。后续更新保留原 `.env`，新增配置可对照最新版 `.env.example` 补充。
 
 ```bash
 docker compose up -d
@@ -207,7 +287,7 @@ docker compose ps
 
 ## 源码 Compose
 
-在源码根目录操作。首次部署时创建 `.env`，填写[快速部署](../README.md#快速部署)所列的三项 Telegram 配置。
+在源码根目录操作。首次部署时创建 `.env`，填写[准备工作](../README.md#准备工作)所列的三项 Telegram 配置。
 
 ```bash
 git clone https://github.com/5anghe/Telegram_Anti-harassment_two-way_chatbot.git
@@ -259,17 +339,17 @@ git pull --ff-only &&
 
 ## 配置 Turnstile
 
-如果用[本地题库](../README.md#试着收发一条消息)，用户在聊天里答题就行。想让用户点开网页完成验证，可以用 Cloudflare Turnstile。机器人自带验证页，你需要给它配一个能从公网访问的 HTTPS 地址。
+机器人内置 Turnstile 验证页面，需配置可从公网访问的 HTTPS 地址。仅使用[本地题库](usage.md#首次验证与收发测试)时可跳过本节。
 
 ### 申请密钥
 
-假设你已经有一个网站 `https://www.example.com`，打算把验证页放在 `https://www.example.com/verify`。在 [Cloudflare Turnstile 控制台](https://developers.cloudflare.com/turnstile/get-started/widget-management/dashboard/)新建一个小组件，主机名填 `www.example.com`。实际使用时，换成你自己的域名，注意有没有 `www`。
+以 `https://www.example.com/verify` 为例，在 [Cloudflare Turnstile 控制台](https://developers.cloudflare.com/turnstile/get-started/widget-management/dashboard/)新建小组件，主机名填写 `www.example.com`。实际配置时，填写与验证地址完全一致的主机名。
 
-记下 Cloudflare 给你的 Site Key 和 Secret Key。Secret Key 只填到服务器上。验证地址必须以 `/verify` 结尾，请勿在后面加斜杠或参数。
+保存 Site Key 和 Secret Key。Secret Key 仅用于服务端。验证地址须以 `/verify` 结尾，末尾不加斜杠或查询参数。
 
-### 把验证地址和密钥填给机器人
+### 设置验证地址和密钥
 
-根据当初的安装方式选一项。下面都假设服务器上的 `8080` 端口可用。
+按部署方式选择对应步骤。以下示例使用服务器的 `8080` 端口。
 
 - **交互脚本**里选 `10 配置 Turnstile`，按提示填写验证地址、Site Key 和 Secret Key。脚本会重建容器。如果部署时换过端口，后面的代理地址也要跟着改。
 - **仓库 Compose、源码 Compose 或 Python** 用户把下面三项写进 `.env`，再[让配置生效](#修改配置后重载)。需要换端口时，在 `.env` 中设置 `TURNSTILE_BIND_PORT`。用仓库的 Compose 时，这个值只改服务器上的端口，容器内仍用 `8080`。
@@ -277,18 +357,18 @@ git pull --ff-only &&
 
 ```dotenv
 TURNSTILE_WEBAPP_URL=https://www.example.com/verify
-TURNSTILE_SITE_KEY=填入你的站点密钥
-TURNSTILE_SECRET_KEY=填入你的服务端密钥
+TURNSTILE_SITE_KEY=填入站点密钥
+TURNSTILE_SECRET_KEY=填入服务端密钥
 ```
 
-如果用的是首页的**单文件 Compose**，在原有的 `environment` 下加四行，再把 `ports` 加在和 `environment` 同一级的位置。其他设置和 `volumes` 保留。保存后，在原目录运行 `docker compose up -d`。
+如果用的是[单文件 Compose](#单文件-compose)，在原有的 `environment` 下加四行，再把 `ports` 加在和 `environment` 同一级的位置。其他设置和 `volumes` 保留。保存后，在原目录运行 `docker compose up -d`。
 
 ```yaml
     environment:
       # 保留原有的 Token、管理员 ID、群 ID 和 AI 设置，在下面追加
       TURNSTILE_WEBAPP_URL: "https://www.example.com/verify"
-      TURNSTILE_SITE_KEY: "填入你的站点密钥"
-      TURNSTILE_SECRET_KEY: "填入你的服务端密钥"
+      TURNSTILE_SITE_KEY: "填入站点密钥"
+      TURNSTILE_SECRET_KEY: "填入服务端密钥"
       TURNSTILE_BIND_HOST: "0.0.0.0"
     ports:
       - "127.0.0.1:8080:8080"
@@ -311,11 +391,11 @@ location = /verify/app.js {
 
 检查配置并重载代理。代理和 CDN 都要保留网址里的查询参数，允许 `GET /verify`、`POST /verify` 和 `GET /verify/app.js`，并对这两条路径关闭缓存。
 
-### 在 Telegram 里试一次
+### 验证测试
 
 管理员私聊机器人发送 `/panel`，打开「人机验证管理」，开启 Turnstile 并移到第一位。可以把本地题库留在第二位备用。
 
-用一个还没通过验证的账号私聊机器人，发条消息，点最新的验证按钮。完成后，去管理群看看刚才的消息有没有送到。**直接在浏览器里打开网址只能检查网页能不能访问。** 机器人还需要核对 Telegram 提供的登录信息，并通过 [Cloudflare Siteverify](https://developers.cloudflare.com/turnstile/get-started/server-side-validation/) 确认验证结果、域名和本次请求相符。
+使用未通过验证的账号私聊机器人，发送普通消息并点击最新的验证按钮。验证通过后，检查管理群是否收到消息。直接访问网址只能检查页面连通性，完整验证还需要 Telegram 登录信息和 [Cloudflare Siteverify](https://developers.cloudflare.com/turnstile/get-started/server-side-validation/) 的服务端校验。
 
 如果一直显示「正在加载」，先确认手机能访问 Telegram 和 Cloudflare 的脚本，再检查 HTTPS 证书、允许的主机名、两条代理规则和缓存设置。
 
@@ -383,11 +463,11 @@ sqlite3 -readonly "$backup_dir/bot.db" 'PRAGMA quick_check;'
 
 ### 首次升级话题管理
 
-旧版有些记录只记了话题 ID，没记它在哪个群。不同群里可能有相同的话题 ID。新版第一次启动时，会先根据以往的消息记录查找原来的群。能确认群和用户的，就自动接着用。
+部分旧数据只记录了话题 ID，不含群 ID。不同群可能存在相同的话题 ID。首次启动时，机器人会根据历史消息确认旧话题所属群，保留归属明确的绑定。
 
-**如果你一直只用同一个管理群**，先[备份数据库](#备份与回滚)，再在第一次启动新版前加上 `LEGACY_FORUM_GROUP_ID`。填原管理群的 ID，保留负号。这样，哪怕部分用户的消息记录已经不在了，机器人也能找回归属明确的话题。
+**始终使用同一个管理群时**，先[备份数据库](#备份与回滚)，在首次启动前将 `LEGACY_FORUM_GROUP_ID` 设为原管理群 ID，保留负号。即使部分用户没有历史消息，机器人也可据此确认旧话题所属群。
 
-| 你用的配置方式 | 加在哪里 |
+| 配置方式 | 配置位置 |
 | --- | --- |
 | `.env` 文件 | 另起一行写 `LEGACY_FORUM_GROUP_ID=-1001234567890` |
 | 单文件 Compose | 在 `environment` 下加 `LEGACY_FORUM_GROUP_ID: "-1001234567890"` |
@@ -395,7 +475,7 @@ sqlite3 -readonly "$backup_dir/bot.db" 'PRAGMA quick_check;'
 
 把示例数字换成原群的实际 ID。`FORUM_GROUP_ID` 仍然填今后收消息的群。迁移成功后就可以删掉 `LEGACY_FORUM_GROUP_ID`，之后再改它不会重新导入。
 
-**如果用过多个群，拿不准旧话题属于哪个群**，请留空 `LEGACY_FORUM_GROUP_ID`。遇到群不明确，或者同一话题对应了多个人，机器人会保留旧记录，暂停向有冲突的话题转发。先用 `/topics 用户ID` 看历史，再核对话题里的聊天内容，确认无误后按[话题管理](../README.md#话题管理)操作。
+**使用过多个群且无法确认旧话题归属时**，留空 `LEGACY_FORUM_GROUP_ID`。群归属不明确或一个话题对应多个用户时，机器人会保留旧记录并暂停向该话题转发。用 `/topics 用户ID` 核对历史和聊天内容，确认后按[话题管理](usage.md#话题管理)步骤重新绑定。
 
 ## GHCR 发布
 
